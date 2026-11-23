@@ -1,0 +1,254 @@
+/**
+ * One printer's Moonraker connection: the single owner of its live state.
+ *
+ * It keeps a websocket open, subscribes to Klipper's printer objects and
+ * merges every status update, so tools read current state without polling.
+ */
+
+export type KlippyState =
+  | 'ready'
+  | 'startup'
+  | 'shutdown'
+  | 'error'
+  | 'disconnected'
+
+/** Where the connection stands, as one value. */
+export type Link =
+  | { type: 'connecting' }
+  | { type: 'offline'; error: string }
+  | { type: 'online'; klippy: KlippyState; message?: string }
+
+/** Klipper objects to keep current; `null` means every field. */
+const SUBSCRIBED_OBJECTS = {
+  webhooks: null,
+  print_stats: null,
+  virtual_sdcard: ['progress', 'is_active', 'file_position'],
+  display_status: null,
+  idle_timeout: ['state'],
+  toolhead: ['position', 'homed_axes'],
+  heaters: ['available_heaters'],
+}
+
+const HEATER_FIELDS = ['temperature', 'target']
+
+export type PrinterObjects = Record<string, Record<string, unknown>>
+
+const CALL_TIMEOUT_MS = 30_000
+const MAX_RETRY_MS = 30_000
+
+export class MoonrakerError extends Error {}
+
+type Pending = {
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+}
+
+type RpcMessage = {
+  id?: number
+  result?: unknown
+  error?: { message?: string }
+  method?: string
+  params?: unknown[]
+}
+
+export class Moonraker {
+  link: Link = { type: 'connecting' }
+  /** Current Klipper object state; empty unless Klipper is ready. */
+  objects: PrinterObjects = {}
+
+  readonly url: string
+  readonly #apiKey: string | undefined
+  readonly #clientVersion: string
+  #socket: WebSocket | undefined
+  #pending = new Map<number, Pending>()
+  #nextId = 1
+  #retries = 0
+  #retryTimer: NodeJS.Timeout | undefined
+  #closed = false
+
+  constructor(options: { url: string; apiKey?: string; clientVersion: string }) {
+    this.url = options.url
+    this.#apiKey = options.apiKey
+    this.#clientVersion = options.clientVersion
+  }
+
+  start(): void {
+    this.#connect()
+  }
+
+  close(): void {
+    this.#closed = true
+    clearTimeout(this.#retryTimer)
+    this.#socket?.close()
+  }
+
+  /** Calls a Moonraker JSON-RPC method on the open connection. */
+  call<T = unknown>(
+    method: string,
+    params?: Record<string, unknown>,
+    timeoutMs = CALL_TIMEOUT_MS,
+  ): Promise<T> {
+    const socket = this.#socket
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      return Promise.reject(
+        new MoonrakerError(`Moonraker isn't connected (${describeLink(this.link)}).`),
+      )
+    }
+    const id = this.#nextId++
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#pending.delete(id)
+        reject(new MoonrakerError(`${method} timed out.`))
+      }, timeoutMs)
+      this.#pending.set(id, {
+        resolve: (value) => {
+          clearTimeout(timer)
+          resolve(value as T)
+        },
+        reject: (error) => {
+          clearTimeout(timer)
+          reject(error)
+        },
+      })
+      socket.send(JSON.stringify({ jsonrpc: '2.0', method, params, id }))
+    })
+  }
+
+  #connect(): void {
+    const url = new URL('/websocket', this.url)
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+    const socket = new WebSocket(url)
+    this.#socket = socket
+    this.link = { type: 'connecting' }
+
+    socket.onopen = () => {
+      this.#retries = 0
+      void this.#handshake(socket)
+    }
+    socket.onmessage = (event) => {
+      this.#receive(JSON.parse(String(event.data)) as RpcMessage)
+    }
+    socket.onclose = () => {
+      for (const pending of this.#pending.values()) {
+        pending.reject(new MoonrakerError('Moonraker disconnected.'))
+      }
+      this.#pending.clear()
+      this.objects = {}
+      if (this.link.type !== 'offline') {
+        this.link = { type: 'offline', error: "Can't reach Moonraker." }
+      }
+      if (!this.#closed) {
+        const delay = Math.min(1000 * 2 ** this.#retries++, MAX_RETRY_MS)
+        this.#retryTimer = setTimeout(() => this.#connect(), delay)
+      }
+    }
+  }
+
+  async #handshake(socket: WebSocket): Promise<void> {
+    try {
+      await this.call('server.connection.identify', {
+        client_name: 'topsail',
+        version: this.#clientVersion,
+        type: 'other',
+        url: 'https://github.com/AidanZealley/topsail',
+        ...(this.#apiKey ? { api_key: this.#apiKey } : {}),
+      })
+      await this.#syncKlippy()
+    } catch (error) {
+      this.link = { type: 'offline', error: errorMessage(error) }
+      socket.close()
+    }
+  }
+
+  /** Reads Klippy's state and, once it's ready, subscribes to its objects. */
+  async #syncKlippy(): Promise<void> {
+    const info = await this.call<{ klippy_state: KlippyState }>('server.info')
+    if (info.klippy_state !== 'ready') {
+      this.objects = {}
+      this.link = {
+        type: 'online',
+        klippy: info.klippy_state,
+        message: await this.#klippyMessage(),
+      }
+      return
+    }
+    // Heaters vary by printer (extruder1, a chamber heater), so ask which exist first.
+    const heaters = await this.call<{
+      status: { heaters?: { available_heaters?: string[] } }
+    }>('printer.objects.query', { objects: { heaters: ['available_heaters'] } })
+    const { status } = await this.call<{ status: PrinterObjects }>(
+      'printer.objects.subscribe',
+      {
+        objects: {
+          ...SUBSCRIBED_OBJECTS,
+          ...Object.fromEntries(
+            (heaters.status.heaters?.available_heaters ?? []).map((name) => [
+              name,
+              HEATER_FIELDS,
+            ]),
+          ),
+        },
+      },
+    )
+    this.objects = status
+    this.link = { type: 'online', klippy: 'ready' }
+  }
+
+  async #klippyMessage(): Promise<string | undefined> {
+    try {
+      const info = await this.call<{ state_message?: string }>('printer.info')
+      return info.state_message
+    } catch {
+      return undefined
+    }
+  }
+
+  #receive(message: RpcMessage): void {
+    if (message.id !== undefined) {
+      const pending = this.#pending.get(message.id)
+      this.#pending.delete(message.id)
+      if (message.error) {
+        pending?.reject(
+          new MoonrakerError(message.error.message ?? 'Moonraker returned an error.'),
+        )
+      } else {
+        pending?.resolve(message.result)
+      }
+      return
+    }
+    switch (message.method) {
+      case 'notify_status_update': {
+        const changes = (message.params?.[0] ?? {}) as PrinterObjects
+        for (const [name, fields] of Object.entries(changes)) {
+          this.objects[name] = { ...this.objects[name], ...fields }
+        }
+        return
+      }
+      case 'notify_klippy_disconnected':
+        this.objects = {}
+        this.link = { type: 'online', klippy: 'disconnected' }
+        return
+      case 'notify_klippy_ready':
+      case 'notify_klippy_shutdown':
+        this.#syncKlippy().catch(() => {})
+        return
+    }
+  }
+}
+
+export function describeLink(link: Link): string {
+  switch (link.type) {
+    case 'connecting':
+      return 'connecting'
+    case 'offline':
+      return `offline: ${link.error}`
+    case 'online':
+      return link.klippy === 'ready'
+        ? 'ready'
+        : `Klipper ${link.klippy}${link.message ? `: ${link.message}` : ''}`
+  }
+}
+
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
