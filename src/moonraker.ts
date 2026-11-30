@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 /**
  * One printer's Moonraker connection: the single owner of its live state.
  *
@@ -35,6 +34,7 @@ const HEATER_FIELDS = ['temperature', 'target']
 export type PrinterObjects = Record<string, Record<string, unknown>>
 
 const CALL_TIMEOUT_MS = 30_000
+const UPLOAD_TIMEOUT_MS = 10 * 60_000
 const MAX_RETRY_MS = 30_000
 
 export class MoonrakerError extends Error {}
@@ -113,38 +113,22 @@ export class Moonraker {
     })
   }
 
-  /** Stores screened bytes in the Moonraker G-code directory. */
-  async uploadGcode(filename: string, bytes: Uint8Array<ArrayBuffer>): Promise<{ filename: string; checksum: string }> {
-    const checksum = createHash('sha256').update(bytes).digest('hex')
+  /** Stores a G-code file without printing it, replacing one with the same name. */
+  async upload(filename: string, file: Blob): Promise<void> {
     const form = new FormData()
     form.set('root', 'gcodes')
     form.set('print', 'false')
-    form.set('checksum', checksum)
-    form.set('file', new Blob([bytes]), filename)
+    form.set('file', file, filename)
     const response = await fetch(new URL('/server/files/upload', this.url), {
       method: 'POST',
       body: form,
       redirect: 'error',
-      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+      signal: AbortSignal.timeout(UPLOAD_TIMEOUT_MS),
     })
+    await response.body?.cancel()
     if (!response.ok) {
-      await response.body?.cancel()
-      throw new MoonrakerError(`Moonraker returned HTTP ${response.status}.`)
+      throw new MoonrakerError(`Moonraker refused the upload (HTTP ${response.status}).`)
     }
-    const result = await response.json() as {
-      item?: { root?: string; path?: string; size?: number }
-      print_started?: boolean
-      print_queued?: boolean
-    }
-    if (result.print_started === true || result.print_queued === true) {
-      throw new MoonrakerError('Moonraker reported a print started or queued after a storage-only upload.')
-    }
-    if (result.item?.root !== 'gcodes' || result.item.path !== filename ||
-        result.item.size !== bytes.length || typeof result.print_started !== 'boolean' ||
-        typeof result.print_queued !== 'boolean') {
-      throw new MoonrakerError('Unexpected upload response from Moonraker.')
-    }
-    return { filename: result.item.path, checksum }
   }
 
   #connect(): void {

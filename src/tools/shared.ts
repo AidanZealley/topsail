@@ -40,7 +40,7 @@ export function registerPrinterTool<Shape extends z.ZodRawShape>(
     /** `question` returns what to ask the person, or undefined when this call needs no permission. */
     gate?: {
       permission: (permissions: Permissions) => Permission
-      question: (printer: Printer, args: z.infer<z.ZodObject<Shape>>) => string | undefined
+      question: (printer: Printer, args: z.infer<z.ZodObject<Shape>>) => string | undefined | Promise<string>
     }
   },
   run: (printer: Printer, args: z.infer<z.ZodObject<Shape>>) => Promise<Result>,
@@ -59,7 +59,7 @@ export function registerPrinterTool<Shape extends z.ZodRawShape>(
       const args = input as { printer?: string } & z.infer<z.ZodObject<Shape>>
       try {
         const printer = fleet.get(args.printer)
-        const question = config.gate?.question(printer, args)
+        const question = await config.gate?.question(printer, args)
         if (config.gate && question !== undefined) {
           const decision = decide(
             server,

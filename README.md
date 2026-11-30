@@ -40,7 +40,7 @@ Moonraker must allow requests from the machine running Topsail without credentia
 | `pause_print`, `resume_print`, `cancel_print` | `control` |
 | `set_temperature` | `heat` (never for 0, which turns a heater off) |
 | `start_print` | `start_print` |
-| `upload_gcode` | none. Screens and stores the file. |
+| `upload_gcode` | none. Stores the file without printing it. |
 | `run_macro` | approve the named public macro and its arguments |
 | `restart_klipper` | `restart` |
 | `emergency_stop` | never gated |
@@ -55,13 +55,9 @@ A gate set to `ask` puts the question to the person through MCP elicitation. Cli
 
 ## Upload sliced G-code
 
-Topsail reads active heater limits and XYZ travel bounds from Klipper before screening each file. Upload screening supports Cartesian, CoreXY, and CoreXZ printers. Call `upload_gcode` with the absolute host `path` to a regular UTF-8 `.gcode` file, up to 16 MiB. Topsail opens it on the machine running the MCP server, so enable this tool only for clients you trust to choose local files.
+`upload_gcode` takes the absolute path of a `.gcode` file on the machine running Topsail and stores it on the printer under a unique name. Pass the returned filename to `start_print`, which asks for approval and shows what the slicer recorded: material, temperatures, size and time. Those come from the file, so they help catch mistakes, not attacks.
 
-Use a Klipper profile with an OrcaSlicer, PrusaSlicer, or SuperSlicer header. Before XYZ travel the file must contain `SET_GCODE_OFFSET X=0 Y=0 Z=0 MOVE=0`, then a full `G28`, and establish absolute coordinates with `G90`. Set each axis to a known absolute position before moving it relatively. Finish the file with a newline.
-
-The screen accepts a limited set of built-in commands, including linear moves, heater targets, and extrusion modes. Configure slicer start and end sequences accordingly. It refuses custom macros, arc moves, XYZ coordinate resets via `G92`, and commands outside the allowlist. Bounds apply to programmed moves and assume trusted Klipper configuration and standard command behaviour. Use a Moonraker configuration that preserves uploaded G-code.
-
-Topsail writes upload results to stderr as JSON. Each accepted upload gets a unique stored filename. The tool returns the printer ID, the saved filename relative to Moonraker’s G-code directory, the SHA-256 checksum, and whether screening found positive heater targets. To print the file, pass the returned filename to `start_print` and approve that action separately. If an upload’s outcome is unknown, check Moonraker before retrying.
+Topsail doesn't check what the G-code does. Klipper enforces its configured temperature and travel limits, but an approved print runs whatever is in the file, so only approve files you trust. Topsail can upload any `.gcode` file its user can read.
 
 ## Develop
 
