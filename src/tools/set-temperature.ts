@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import type { Fleet } from '../fleet.ts'
-import { CONTROL, heaterNames, registerPrinterTool, text } from './shared.ts'
+import { DESTRUCTIVE, heaterNames, registerPrinterTool, text } from './shared.ts'
 
 export function registerSetTemperature(server: McpServer, fleet: Fleet): void {
   registerPrinterTool(
@@ -10,18 +10,13 @@ export function registerSetTemperature(server: McpServer, fleet: Fleet): void {
     'set_temperature',
     {
       description:
-        "Set a heater's target temperature in °C, such as to preheat or cool down. 0 turns it off. Klipper refuses targets above the heater's max_temp. Doesn't wait to reach the target; check printer_status.",
-      annotations: CONTROL,
+        "Set a heater's target temperature in °C, such as to preheat or cool down. 0 turns it off; turn_off_heaters turns them all off. Klipper refuses targets above the heater's max_temp. Doesn't wait to reach the target; check printer_status.",
+      annotations: DESTRUCTIVE,
       input: {
         heater: z
           .string()
           .describe('Heater name from printer_status, such as extruder or heater_bed.'),
         target: z.number().min(0).max(500),
-      },
-      gate: {
-        permission: (permissions) => permissions.heat,
-        question: (p, { heater, target }) =>
-          target === 0 ? undefined : `Heat ${heater} on ${p.config.name} to ${target}°C?`,
       },
     },
     async (printer, { heater, target }) => {

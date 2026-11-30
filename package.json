@@ -1,8 +1,12 @@
 {
   "name": "topsail",
   "version": "0.1.0",
-  "description": "An MCP server for Klipper printers through Moonraker: live status, print control and human approval for risky actions.",
+  "description": "An MCP server for Klipper printers through Moonraker: live status, files and print control.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AidanZealley/topsail.git"
+  },
   "type": "module",
   "bin": {
     "topsail": "dist/cli.js"
@@ -14,7 +18,8 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
     "dev": "node src/cli.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

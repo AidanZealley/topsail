@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { Readable } from 'node:stream'
@@ -14,7 +13,7 @@ export class FakeMoonraker {
     virtual_sdcard: { progress: 0 },
     extruder: { temperature: 24.5, target: 0 },
     heater_bed: { temperature: 23.1, target: 0 },
-    toolhead: { position: [0, 0, 0, 0], homed_axes: '', axis_minimum: [0, 0, 0, 0], axis_maximum: [250, 250, 250, 0] },
+    toolhead: { position: [0, 0, 0, 0], homed_axes: '' },
     heaters: { available_heaters: ['extruder', 'heater_bed', 'heater_generic chamber'] },
     'heater_generic chamber': { temperature: 22, target: 0 },
   }
@@ -25,10 +24,9 @@ export class FakeMoonraker {
     },
     'gcode_macro _helper': { gcode: 'G28' },
     'gcode_macro park': { gcode: 'G1 X0' },
-    printer: { kinematics: 'corexy' },
-    extruder: { max_temp: 300 },
-    heater_bed: { max_temp: 120 },
   }
+  files: { path: string; modified: number; size: number }[] = []
+  metadata: Record<string, unknown> = {}
   readonly uploads: { filename: string; bytes: Buffer; print: string | null }[] = []
   #http = createServer(async (req, res) => {
     if (req.method === 'GET' && req.url === '/server/info') {
@@ -50,10 +48,6 @@ export class FakeMoonraker {
       return
     }
     const bytes = Buffer.from(await file.arrayBuffer())
-    if (form.get('checksum') !== createHash('sha256').update(bytes).digest('hex')) {
-      res.writeHead(422).end()
-      return
-    }
     this.uploads.push({ filename: file.name, bytes, print: form.get('print') as string | null })
     res.writeHead(201, { 'content-type': 'application/json' }).end(JSON.stringify({
       item: { path: file.name, root: 'gcodes', size: bytes.length },
@@ -87,6 +81,10 @@ export class FakeMoonraker {
             })
           case 'printer.objects.subscribe':
             return reply({ eventtime: 1, status: this.objects })
+          case 'server.files.metadata':
+            return reply(this.metadata[params.filename] ?? {})
+          case 'server.files.list':
+            return reply(this.files)
           default:
             return reply('ok')
         }

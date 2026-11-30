@@ -13,11 +13,6 @@ export function registerRestartKlipper(server: McpServer, fleet: Fleet): void {
         'Restart Klipper, for example after a shutdown. A firmware restart also resets the MCUs.',
       annotations: DESTRUCTIVE,
       input: { firmware: z.boolean().default(false) },
-      gate: {
-        permission: (permissions) => permissions.restart,
-        question: (p, { firmware }) =>
-          `${firmware ? 'Firmware restart' : 'Restart'} Klipper on ${p.config.name}?`,
-      },
     },
     async (printer, { firmware }) =>
       done(

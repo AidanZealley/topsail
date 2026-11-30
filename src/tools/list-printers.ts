@@ -13,11 +13,10 @@ export function registerListPrinters(server: McpServer, fleet: Fleet): void {
     async () =>
       json(
         [...fleet.printers.values()].map((printer) => ({
-          printer: printer.config.name,
+          printer: printer.name,
           url: printer.moonraker.url,
           connection: describeLink(printer.moonraker.link),
           state: printer.moonraker.objects.print_stats?.state,
-          permissions: printer.config.permissions,
         })),
       ),
   )

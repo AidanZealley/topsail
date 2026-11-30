@@ -19,7 +19,7 @@ export function registerPrinterStatus(server: McpServer, fleet: Fleet): void {
 
 function status(printer: Printer) {
   const { link, objects } = printer.moonraker
-  const name = printer.config.name
+  const name = printer.name
   if (link.type !== 'online' || link.klippy !== 'ready') {
     return { printer: name, connection: describeLink(link) }
   }

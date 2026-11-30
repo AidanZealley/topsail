@@ -1,7 +1,13 @@
 import { isIP } from 'node:net'
-import { acceptedContent, inputRequired, type McpServer } from '@modelcontextprotocol/server'
+import {
+  acceptedContent,
+  CLIENT_CAPABILITIES_META_KEY,
+  inputRequired,
+  type ClientCapabilities,
+  type McpServer,
+  type ServerContext,
+} from '@modelcontextprotocol/server'
 import { z } from 'zod'
-import { canElicitForm } from '../approval.ts'
 import type { Fleet } from '../fleet.ts'
 import { errorMessage, probeMoonraker } from '../moonraker.ts'
 import { nameField, printerNameInput, text } from './shared.ts'
@@ -79,4 +85,12 @@ function moonrakerUrl(address: string): string {
   } catch {
     throw new Error('Enter a printer IP address, hostname, or full Moonraker HTTP(S) URL without credentials or a path.')
   }
+}
+
+function canElicitForm(server: McpServer, ctx: ServerContext): boolean {
+  // Current requests carry capabilities in the envelope. Legacy clients advertise
+  // them during initialization and used an empty elicitation object for forms.
+  const envelope = ctx.mcpReq.envelope as { [CLIENT_CAPABILITIES_META_KEY]?: ClientCapabilities } | undefined
+  const { elicitation } = envelope?.[CLIENT_CAPABILITIES_META_KEY] ?? server.server.getClientCapabilities() ?? {}
+  return !!elicitation && ('form' in elicitation || Object.keys(elicitation).length === 0)
 }

@@ -7,6 +7,7 @@ export const VERSION: string = createRequire(import.meta.url)('../package.json')
 
 const INSTRUCTIONS = `Topsail controls Klipper 3D printers through Moonraker.
 Call list_printers to find available printers. If the fleet is empty, offer to help the user set one up with add_printer.
+Before start_print, tell the user which file and printer, with the file's facts.
 Use emergency_stop without hesitation if a print is visibly failing dangerously.`
 
 export function createServer(fleet: Fleet): McpServer {
