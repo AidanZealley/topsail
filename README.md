@@ -22,7 +22,7 @@ Over HTTP, Topsail needs `TOPSAIL_TOKEN` to listen beyond loopback, and clients 
 | `pause_print`, `resume_print`, `cancel_print` | `control` |
 | `set_temperature` | `heat` (never for 0, which turns a heater off) |
 | `start_print` | `start_print` |
-| `run_gcode` | `gcode` |
+| `run_gcode` | strictest of all printer permissions |
 | `restart_klipper` | `restart` |
 | `emergency_stop` | never gated |
 
@@ -31,6 +31,8 @@ Every tool takes an optional `printer`, required only when several are configure
 ## Approval
 
 A gate set to `ask` puts the question to the person through MCP elicitation. Clients on the 2026-07-28 protocol answer it as an input-required round trip; older clients get an elicitation request, over stdio or a 2025-era HTTP session. If a client can't elicit, Topsail refuses the action rather than letting the model approve it. `ask` trusts the client to show the question to a person.
+
+A raw G-code script or macro can invoke any gated printer action. `run_gcode` therefore refuses the whole script if any permission is `deny`. If any permission is `ask` and none is `deny`, Topsail asks once for the whole script. Running raw G-code without approval requires every printer permission to be `allow`.
 
 ## Develop
 

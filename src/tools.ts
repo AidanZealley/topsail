@@ -7,7 +7,7 @@ import type {
 } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import { decide } from './approval.ts'
-import type { Gate } from './config.ts'
+import type { Permission, Permissions } from './config.ts'
 import type { Fleet, Printer } from './fleet.ts'
 import { describeLink, errorMessage } from './moonraker.ts'
 
@@ -44,7 +44,7 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
       input?: Shape
       /** `question` returns what to ask the person, or undefined when this call needs no permission. */
       gate?: {
-        name: Gate
+        permission: (permissions: Permissions) => Permission
         question: (printer: Printer, args: z.infer<z.ZodObject<Shape>>) => string | undefined
       }
     },
@@ -69,7 +69,7 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
             const decision = decide(
               server,
               ctx,
-              printer.config.permissions[config.gate.name],
+              config.gate.permission(printer.config.permissions),
               question,
             )
             if (decision.type === 'return') {
@@ -185,7 +185,7 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
     {
       description: 'Pause the current print.',
       annotations: CONTROL,
-      gate: { name: 'control', question: (p) => `Pause the print on ${p.config.name}?` },
+      gate: { permission: (permissions) => permissions.control, question: (p) => `Pause the print on ${p.config.name}?` },
     },
     async (printer) => done(printer, 'printer.print.pause', 'Paused.'),
   )
@@ -195,7 +195,7 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
     {
       description: 'Resume a paused print.',
       annotations: CONTROL,
-      gate: { name: 'control', question: (p) => `Resume the print on ${p.config.name}?` },
+      gate: { permission: (permissions) => permissions.control, question: (p) => `Resume the print on ${p.config.name}?` },
     },
     async (printer) => done(printer, 'printer.print.resume', 'Resumed.'),
   )
@@ -205,7 +205,7 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
     {
       description: "Cancel the current print. It can't be resumed afterwards.",
       annotations: DESTRUCTIVE,
-      gate: { name: 'control', question: (p) => `Cancel the print on ${p.config.name}?` },
+      gate: { permission: (permissions) => permissions.control, question: (p) => `Cancel the print on ${p.config.name}?` },
     },
     async (printer) => done(printer, 'printer.print.cancel', 'Cancelled.'),
   )
@@ -218,7 +218,7 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
       annotations: DESTRUCTIVE,
       input: { filename: z.string().min(1).describe('Path from list_files.') },
       gate: {
-        name: 'start_print',
+        permission: (permissions) => permissions.start_print,
         question: (p, { filename }) =>
           `Start printing ${filename} on ${p.config.name}? Make sure the bed is clear.`,
       },
@@ -240,7 +240,7 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
         target: z.number().min(0).max(500),
       },
       gate: {
-        name: 'heat',
+        permission: (permissions) => permissions.heat,
         question: (p, { heater, target }) =>
           target === 0 ? undefined : `Heat ${heater} on ${p.config.name} to ${target}°C?`,
       },
@@ -295,11 +295,17 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
     'run_gcode',
     {
       description:
-        'Run G-code or a Klipper macro. Waits for it to finish, up to 5 minutes.',
+        "Run G-code or a Klipper macro under the printer's strictest permission. Waits for it to finish, up to 5 minutes.",
       annotations: DESTRUCTIVE,
       input: { script: z.string().min(1).describe('One or more lines of G-code.') },
       gate: {
-        name: 'gcode',
+        permission: (permissions) => {
+          // Arbitrary scripts and macros can perform any gated action.
+          const values = Object.values(permissions)
+          if (values.includes('deny')) return 'deny'
+          if (values.includes('ask')) return 'ask'
+          return 'allow'
+        },
         question: (p, { script }) => `Run this G-code on ${p.config.name}?\n\n${script}`,
       },
     },
@@ -317,7 +323,7 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
       annotations: DESTRUCTIVE,
       input: { firmware: z.boolean().default(false) },
       gate: {
-        name: 'restart',
+        permission: (permissions) => permissions.restart,
         question: (p, { firmware }) =>
           `${firmware ? 'Firmware restart' : 'Restart'} Klipper on ${p.config.name}?`,
       },

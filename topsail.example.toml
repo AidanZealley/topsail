@@ -7,6 +7,7 @@ api_key_env = "VORON_API_KEY"
 
 # Each action is "allow", "ask" (the person approves in their MCP client) or "deny".
 # Emergency stop is always allowed; reading status, files and webcams needs nothing.
+# Raw G-code uses the strictest permission in this table.
 [printers.voron.permissions]
 control = "allow"      # pause, resume, cancel
 start_print = "ask"

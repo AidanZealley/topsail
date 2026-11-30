@@ -11,6 +11,12 @@ let moonraker: FakeMoonraker
 let fleet: Fleet
 let http: Server
 
+async function stopTopsail() {
+  http.close()
+  fleet.close()
+  await moonraker.close()
+}
+
 async function startTopsail(permissions = '', token?: string) {
   moonraker = await FakeMoonraker.start()
   fleet = new Fleet(
@@ -53,11 +59,7 @@ function textOf(result: Awaited<ReturnType<Client['callTool']>>) {
 
 beforeEach(() => startTopsail())
 
-afterEach(async () => {
-  http.close()
-  fleet.close()
-  await moonraker.close()
-})
+afterEach(stopTopsail)
 
 describe.each<Era>(['legacy', 'modern'])('%s era', (era) => {
   test('status reflects live updates without polling', async () => {
@@ -108,6 +110,29 @@ describe.each<Era>(['legacy', 'modern'])('%s era', (era) => {
   })
 })
 
+test.each([
+  { restart: 'ask', startPrint: 'allow', answer: undefined, runs: false },
+  { restart: 'allow', startPrint: 'ask', answer: undefined, runs: false },
+  { restart: 'ask', startPrint: 'ask', answer: 'decline', runs: false },
+  { restart: 'ask', startPrint: 'ask', answer: 'approve', runs: true },
+  { restart: 'deny', startPrint: 'ask', answer: 'approve', runs: false },
+  { restart: 'allow', startPrint: 'allow', answer: undefined, runs: true },
+] as const)('raw G-code with restart=$restart, start_print=$startPrint and answer=$answer', async ({
+  restart, startPrint, answer, runs,
+}) => {
+  await stopTopsail()
+  await startTopsail(`gcode = "allow"\nrestart = "${restart}"\nstart_print = "${startPrint}"`)
+  const client = await connect('modern', answer)
+  const args = { script: 'PARK\nRESTART' }
+
+  const result = await client.callTool({ name: 'run_gcode', arguments: args })
+  expect(Boolean(result.isError)).toBe(!runs)
+  expect(moonraker.calls.filter((call) => call.method === 'printer.gcode.script')).toEqual(
+    runs ? [{ method: 'printer.gcode.script', params: args }] : [],
+  )
+  await client.close()
+})
+
 test('status reports every heater, and set_temperature only addresses real ones', async () => {
   const client = await connect('modern')
   const status = JSON.parse(textOf(await client.callTool({ name: 'printer_status', arguments: {} })))
@@ -126,9 +151,7 @@ test('status reports every heater, and set_temperature only addresses real ones'
 })
 
 test('cooling is never gated, even when heating is denied', async () => {
-  http.close()
-  fleet.close()
-  await moonraker.close()
+  await stopTopsail()
   await startTopsail('heat = "deny"')
   const client = await connect('modern')
   const heat = await client.callTool({ name: 'set_temperature', arguments: { heater: 'extruder', target: 200 } })

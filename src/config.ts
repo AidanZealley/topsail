@@ -28,7 +28,6 @@ const permissionsSchema = z.strictObject({
 })
 
 export type Permissions = z.infer<typeof permissionsSchema>
-export type Gate = keyof Permissions
 
 const printerSchema = z.strictObject({
   /** Moonraker's address, such as `http://voron.local:7125`. */
