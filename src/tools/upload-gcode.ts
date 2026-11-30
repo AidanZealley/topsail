@@ -5,6 +5,7 @@ import { basename, isAbsolute } from 'node:path'
 import type { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import type { Fleet } from '../fleet.ts'
+import { printFacts } from '../print-facts.ts'
 import { CONTROL, json, registerPrinterTool } from './shared.ts'
 
 export function registerUploadGcode(server: McpServer, fleet: Fleet): void {
@@ -14,7 +15,7 @@ export function registerUploadGcode(server: McpServer, fleet: Fleet): void {
     'upload_gcode',
     {
       description:
-        'Upload a sliced G-code file to a printer. Returns the filename it was stored under. This never starts a print: use start_print with that filename.',
+        'Upload a sliced G-code file to a printer. Returns the filename it was stored under and what the slicer recorded: material, temperatures, height and time. This never starts a print: use start_print with that filename.',
       annotations: CONTROL,
       input: {
         path: z
@@ -32,7 +33,7 @@ export function registerUploadGcode(server: McpServer, fleet: Fleet): void {
       const stem = basename(path).slice(0, -6).replace(/[^\w. -]/g, '_').replace(/^\W+/, '').slice(0, 128)
       const filename = `${stem || 'print'}-${randomUUID().slice(0, 8)}.gcode`
       await printer.moonraker.upload(filename, await openAsBlob(path))
-      return json({ printer: printer.config.name, filename })
+      return json({ printer: printer.name, filename, facts: await printFacts(printer.moonraker, filename) })
     },
   )
 }

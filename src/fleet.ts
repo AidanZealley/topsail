@@ -1,10 +1,9 @@
-import { permissionsSchema, type Permissions } from './permissions.ts'
 import { Moonraker } from './moonraker.ts'
 import type { PrinterStore } from './printer-store.ts'
 
 export type Printer = {
   id: string
-  config: { name: string; permissions: Permissions }
+  name: string
   moonraker: Moonraker
 }
 
@@ -39,7 +38,7 @@ export class Fleet {
       if (active.has(name)) continue
       const moonraker = new Moonraker({ url, clientVersion: this.#clientVersion })
       moonraker.start()
-      active.set(name, { id, config: { name, permissions: permissionsSchema.parse({}) }, moonraker })
+      active.set(name, { id, name, moonraker })
     }
     return active
   }

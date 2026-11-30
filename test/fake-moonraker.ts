@@ -25,6 +25,7 @@ export class FakeMoonraker {
     'gcode_macro _helper': { gcode: 'G28' },
     'gcode_macro park': { gcode: 'G1 X0' },
   }
+  files: { path: string; modified: number; size: number }[] = []
   metadata: Record<string, unknown> = {}
   readonly uploads: { filename: string; bytes: Buffer; print: string | null }[] = []
   #http = createServer(async (req, res) => {
@@ -81,7 +82,9 @@ export class FakeMoonraker {
           case 'printer.objects.subscribe':
             return reply({ eventtime: 1, status: this.objects })
           case 'server.files.metadata':
-            return reply(this.metadata)
+            return reply(this.metadata[params.filename] ?? {})
+          case 'server.files.list':
+            return reply(this.files)
           default:
             return reply('ok')
         }

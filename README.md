@@ -1,6 +1,6 @@
 # Topsail
 
-An MCP server for Klipper 3D printers through Moonraker. One server controls several printers, keeps their state live over Moonraker's websocket, and asks a person before risky actions instead of trusting the model.
+An MCP server for Klipper 3D printers through Moonraker. One server controls several printers and keeps their state live over Moonraker's websocket. Your MCP client decides which actions need your approval.
 
 ## Set up Topsail
 
@@ -32,32 +32,30 @@ Moonraker must allow requests from the machine running Topsail without credentia
 
 ## Tools
 
-| Tool | Gate |
+| Tool | Marked destructive |
 | --- | --- |
-| `add_printer` | none, with a form for missing details when supported |
-| `remove_printer` | type the exact printer ID in an MCP confirmation form |
-| `list_printers`, `printer_status`, `list_files`, `list_macros`, `webcam_snapshot` | none |
-| `pause_print`, `resume_print`, `cancel_print` | `control` |
-| `set_temperature` | `heat` (never for 0, which turns a heater off) |
-| `start_print` | `start_print` |
-| `upload_gcode` | none. Stores the file without printing it. |
-| `run_macro` | approve the named public macro and its arguments |
-| `restart_klipper` | `restart` |
-| `emergency_stop` | never gated |
+| `list_printers`, `printer_status`, `list_files`, `list_macros`, `webcam_snapshot` | no, read only |
+| `add_printer`, `upload_gcode` | no |
+| `pause_print`, `turn_off_heaters`, `emergency_stop` | no, so nothing delays them |
+| `start_print`, `resume_print`, `cancel_print` | yes |
+| `set_temperature`, `run_macro`, `restart_klipper` | yes |
+| `remove_printer` | yes. It doesn't stop an active print. |
 
-Tools that act on a printer take its ID in `printer`. You can omit it when only one printer is configured. Removal always needs the ID and a client that supports MCP forms. Removal only disconnects the printer from Topsail. It does not stop an active print.
+Tools that act on a printer take its ID in `printer`. You can omit it when only one printer is configured, except in `remove_printer`.
 
 ## Approval
 
-A gate set to `ask` puts the question to the person through MCP elicitation. Clients on the 2026-07-28 protocol answer it as an input-required round trip; older clients get an elicitation request over stdio. If a client can't elicit, Topsail refuses the action rather than letting the model approve it. `ask` trusts the client to show the question to a person.
+Topsail never asks before an action. It marks each tool with MCP annotations, and your client decides what needs your approval. **A client that runs everything without asking can start a print or heat a printer unattended.** Check its settings before you connect a printer.
 
-`list_macros` shows macros loaded by Klipper, with their descriptions and any parameters Topsail can identify. `run_macro` accepts a public macro name and optional `params` with uppercase keys and numeric or single-token string values. Topsail shows the invocation for approval. Klipper controls what the macro does, so only approve macros you trust.
+`list_macros` shows macros loaded by Klipper, with their descriptions and any parameters Topsail can identify. `run_macro` accepts a public macro name and optional `params` with uppercase keys and numeric or single-token string values. Klipper controls what the macro does, so only approve macros you trust.
 
-## Upload sliced G-code
+## Print a file
 
-`upload_gcode` takes the absolute path of a `.gcode` file on the machine running Topsail and stores it on the printer under a unique name. Pass the returned filename to `start_print`, which asks for approval and shows what the slicer recorded: material, temperatures, size and time. Those come from the file, so they help catch mistakes, not attacks.
+`upload_gcode` takes the absolute path of a `.gcode` file on the machine running Topsail and stores it on the printer under a unique name. Pass the returned filename to `start_print`.
 
-Topsail doesn't check what the G-code does. Klipper enforces its configured temperature and travel limits, but an approved print runs whatever is in the file, so only approve files you trust. Topsail can upload any `.gcode` file its user can read.
+`upload_gcode` and `list_files` return what the slicer recorded about a file: material, temperatures, height and time. Those come from the file, so they help catch mistakes, not attacks.
+
+Topsail doesn't check what the G-code does. Klipper enforces its configured temperature and travel limits, but a print runs whatever is in the file, so only print files you trust. Topsail can upload any `.gcode` file its user can read.
 
 ## Develop
 

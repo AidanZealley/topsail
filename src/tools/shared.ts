@@ -1,17 +1,17 @@
-import type { CallToolResult, InputRequiredResult, McpServer, ServerContext, ToolAnnotations } from '@modelcontextprotocol/server'
+import type { CallToolResult, McpServer, ToolAnnotations } from '@modelcontextprotocol/server'
 import { z } from 'zod'
-import { decide } from '../approval.ts'
 import type { Fleet, Printer } from '../fleet.ts'
 import { errorMessage } from '../moonraker.ts'
-import type { Permission, Permissions } from '../permissions.ts'
-
-export type Result = CallToolResult | InputRequiredResult
 
 export const printerArg = z
   .string()
   .optional()
   .describe('Printer name from list_printers. Optional when only one is configured.')
 
+// Topsail never asks before an action: the client does, or not, as its person
+// set it. These say which deserve it. Pausing, turning off heaters and the
+// emergency stop are CONTROL, so a client that asks before destructive tools
+// never delays them.
 export const READ: ToolAnnotations = { readOnlyHint: true, openWorldHint: false }
 export const CONTROL: ToolAnnotations = {
   readOnlyHint: false,
@@ -28,7 +28,7 @@ const printerNameRules = 'Use 1–32 lowercase letters, digits, hyphens or under
 export const printerNameInput = z.string().describe(`Short printer ID. ${printerNameRules}`)
 export const nameField = printerNameInput.regex(/^[a-z0-9][a-z0-9_-]{0,31}$/, printerNameRules)
 
-/** A tool whose printer must be reachable, optionally behind a gate. */
+/** A tool for one printer, which the caller may leave out when there's only one. */
 export function registerPrinterTool<Shape extends z.ZodRawShape>(
   server: McpServer,
   fleet: Fleet,
@@ -37,13 +37,8 @@ export function registerPrinterTool<Shape extends z.ZodRawShape>(
     description: string
     annotations: ToolAnnotations
     input?: Shape
-    /** `question` returns what to ask the person, or undefined when this call needs no permission. */
-    gate?: {
-      permission: (permissions: Permissions) => Permission
-      question: (printer: Printer, args: z.infer<z.ZodObject<Shape>>) => string | undefined | Promise<string>
-    }
   },
-  run: (printer: Printer, args: z.infer<z.ZodObject<Shape>>) => Promise<Result>,
+  run: (printer: Printer, args: z.infer<z.ZodObject<Shape>>) => Promise<CallToolResult>,
 ): void {
   const inputSchema = z
     .object({ printer: printerArg })
@@ -55,26 +50,12 @@ export function registerPrinterTool<Shape extends z.ZodRawShape>(
       annotations: config.annotations,
       inputSchema,
     },
-    async (input, ctx: ServerContext) => {
+    async (input) => {
       const args = input as { printer?: string } & z.infer<z.ZodObject<Shape>>
       try {
-        const printer = fleet.get(args.printer)
-        const question = await config.gate?.question(printer, args)
-        if (config.gate && question !== undefined) {
-          const decision = decide(
-            server,
-            ctx,
-            config.gate.permission(printer.config.permissions),
-            question,
-            printer.id,
-          )
-          if (decision.type === 'return') {
-            return decision.result
-          }
-        }
-        return await run(printer, args)
+        return await run(fleet.get(args.printer), args)
       } catch (error) {
-        return { content: [{ type: 'text', text: errorMessage(error) }], isError: true }
+        return text(errorMessage(error), true)
       }
     },
   )

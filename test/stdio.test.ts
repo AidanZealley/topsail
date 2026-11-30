@@ -9,7 +9,7 @@ import { expect, test } from 'vitest'
 import { PrinterStore } from '../src/printer-store.ts'
 import { FakeMoonraker } from './fake-moonraker.ts'
 
-test('local sessions share saved printers and require exact removal confirmation', async () => {
+test('local sessions share saved printers, and removing one needs no form', async () => {
   const home = await mkdtemp(join(tmpdir(), 'topsail-test-'))
   const moonraker = await FakeMoonraker.start()
   const first = new Client({ name: 'first', version: '1' }, { versionNegotiation: { mode: 'auto' } })
@@ -17,20 +17,9 @@ test('local sessions share saved printers and require exact removal confirmation
     { name: 'second', version: '1' },
     { capabilities: { elicitation: { form: {} } }, versionNegotiation: { mode: 'auto' } },
   )
-  let typedId = 'wrong'
-  let holdNextPrompt = false
-  const promptShown = Promise.withResolvers<void>()
-  const releasePrompt = Promise.withResolvers<void>()
-  second.setRequestHandler('elicitation/create', async ({ params }) => {
-    const removing = params.message.includes('To remove')
-    if (removing && holdNextPrompt) {
-      holdNextPrompt = false
-      promptShown.resolve()
-      await releasePrompt.promise
-    }
-    const content: Record<string, string> = removing ? { printer: typedId } : { address: moonraker.url }
-    return { action: 'accept', content }
-  })
+  second.setRequestHandler('elicitation/create', async () => (
+    { action: 'accept', content: { address: moonraker.url } }
+  ))
   const connect = (client: Client) => client.connect(new StdioClientTransport({
     command: process.execPath,
     args: [resolve('src/cli.ts')],
@@ -60,25 +49,10 @@ test('local sessions share saved printers and require exact removal confirmation
       { printer: 'two', url: moonraker.url },
     ])
 
-    expect((await call(first, 'remove_printer', { printer: 'one' })).isError).toBe(true)
+    expect((await call(first, 'remove_printer', { printer: 'one' })).isError).toBe(false)
     expect((await call(second, 'remove_printer', { printer: 'one' })).isError).toBe(true)
-    expect(await printers(first)).toEqual(['one', 'two'])
-    typedId = 'one'
-    expect((await call(second, 'remove_printer', { printer: 'one' })).isError).toBe(false)
-    expect(await printers(first)).toEqual(['two'])
-
-    typedId = 'two'
-    holdNextPrompt = true
-    const stale = call(second, 'remove_printer', { printer: 'two' })
-    await promptShown.promise
-    expect((await call(second, 'remove_printer', { printer: 'two' })).isError).toBe(false)
-    expect(await printers(first)).toEqual([])
-    expect((await call(first, 'add_printer', { name: 'two', address: moonraker.url })).isError).toBe(false)
-    releasePrompt.resolve()
-    expect((await stale).isError).toBe(true)
-    expect(await printers(first)).toEqual(['two'])
+    expect(await printers(second)).toEqual(['two'])
   } finally {
-    releasePrompt.resolve()
     await Promise.all([first.close(), second.close()])
     await moonraker.close()
     await rm(home, { recursive: true, force: true })
