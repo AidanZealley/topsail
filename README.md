@@ -6,7 +6,7 @@ An MCP server for Klipper 3D printers through Moonraker. One server controls sev
 
 Install Node.js 24 or newer on the machine running your agent. The same machine needs to be able to reach Moonraker on your printer.
 
-Once the package is published to npm, register Topsail with your client:
+Register Topsail with your client:
 
 **Codex**
 
@@ -64,3 +64,7 @@ npm install
 npm test         # end-to-end against a fake Moonraker, on both protocol eras
 npm run dev
 ```
+
+## Release
+
+Push a tag such as `v0.2.0`. The [Publish workflow](.github/workflows/publish.yml) tests it, publishes that version to npm and makes a GitHub release. A prerelease tag, such as `v0.2.0-rc.1`, goes to npm's `next`.

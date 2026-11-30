@@ -1,0 +1,50 @@
+name: Publish
+
+# A `v*` tag publishes its version to npm and makes a GitHub release. npm's
+# trusted publisher names this file, so renaming it stops publishing.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  # npm trusted publishing exchanges this token for a short-lived publish
+  # token, so the repo stores no npm secret.
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      # The tag is the version, set here so the checkout never carries one.
+      - run: npm version "${GITHUB_REF_NAME#v}" --no-git-tag-version --allow-same-version
+      # A rerun skips what's already published. Prereleases go to `next`, so
+      # `latest` only ever installs a stable version.
+      - name: Publish to npm
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          tag=latest
+          case "$version" in *-*) tag=next ;; esac
+          if npm view "topsail@$version" version > /dev/null 2>&1; then
+            echo "topsail@$version is already published"
+          else
+            npm publish --access public --tag "$tag"
+          fi
+      - name: Make the GitHub release
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists"
+            exit 0
+          fi
+          options=(--generate-notes --verify-tag)
+          case "$GITHUB_REF_NAME" in *-*) options+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" "${options[@]}"
+        env:
+          GH_TOKEN: ${{ github.token }}
