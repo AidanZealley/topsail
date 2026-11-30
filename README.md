@@ -20,7 +20,7 @@ codex mcp add topsail -- npx -y topsail
 claude mcp add --transport stdio --scope user topsail -- npx -y topsail
 ```
 
-**Familiar or another local MCP client**
+**Another local MCP client**
 
 Choose stdio and enter `npx` as the command, with `-y` and `topsail` as two arguments.
 
