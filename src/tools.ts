@@ -10,7 +10,7 @@ import { z } from 'zod'
 import { decide, gcodePermission } from './approval.ts'
 import type { Permission, Permissions } from './config.ts'
 import type { Fleet, Printer } from './fleet.ts'
-import { decodeGcode, screenGcode } from './gcode.ts'
+import { decodeGcode, readGcodeLimits, screenGcode } from './gcode.ts'
 import { describeLink, errorMessage } from './moonraker.ts'
 
 type Result = CallToolResult | InputRequiredResult
@@ -260,9 +260,9 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
         const printer = fleet.get(printerName)
         audit.printer = printer.config.name
         const upload = printer.config.upload
-        if (!upload) throw new Error('Configure upload limits for this printer first.')
+        if (!upload) throw new Error('Enable uploads for this printer in Topsail’s config first.')
         const script = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
-        const { heats } = screenGcode(script, { upload })
+        const { heats } = screenGcode(script, await readGcodeLimits(printer.moonraker, upload, true))
         verdict = 'passed'
 
         const { start_print, heat } = printer.config.permissions
@@ -374,7 +374,7 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
       },
     },
     async (printer, { script }) => {
-      screenGcode(script, { temperatures: printer.config.upload?.temperatures })
+      screenGcode(script, await readGcodeLimits(printer.moonraker, printer.config.upload, false))
       await printer.moonraker.call('printer.gcode.script', { script }, 300_000)
       return text('Done.')
     },

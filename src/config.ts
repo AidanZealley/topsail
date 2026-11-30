@@ -3,7 +3,6 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from 'smol-toml'
 import { z } from 'zod'
-import type { UploadLimits } from './gcode.ts'
 
 /**
  * What Topsail does when an agent asks for a gated action: run it, ask the
@@ -32,13 +31,13 @@ export type Permissions = z.infer<typeof permissionsSchema>
 
 const xyz = z.tuple([z.number(), z.number(), z.number()])
 const uploadLimits = z.strictObject({
-  min: xyz,
-  max: xyz,
+  min: xyz.optional(),
+  max: xyz.optional(),
   temperatures: z.strictObject({
-    extruder: z.number().positive(),
-    bed: z.number().positive(),
-  }),
-}).refine(({ min, max }) => min.every((value, index) => value < max[index]!), {
+    extruder: z.number().positive().optional(),
+    bed: z.number().positive().optional(),
+  }).optional(),
+}).refine(({ min, max }) => !min || !max || min.every((value, index) => value < max[index]!), {
   message: 'Each minimum travel coordinate must be below its maximum.',
 })
 
@@ -65,7 +64,7 @@ export type PrinterConfig = {
   url: string
   apiKey?: string
   permissions: Permissions
-  upload?: UploadLimits
+  upload?: z.infer<typeof uploadLimits>
 }
 
 export class ConfigError extends Error {}

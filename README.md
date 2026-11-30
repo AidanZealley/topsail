@@ -37,7 +37,7 @@ A gate set to `ask` puts the question to the person through MCP elicitation. Cli
 
 ## Upload sliced G-code
 
-Configure `[printers.<name>.upload]` with XYZ travel bounds in millimetres and extruder and bed temperature caps in Celsius. Call `upload_gcode` with a simple `.gcode` basename in `name` and the complete UTF-8 file as standard base64 in `bytes`. The decoded limit is 16 MiB.
+Add `[printers.<name>.upload]` to enable uploads. Topsail reads active heater limits and XYZ travel bounds from Klipper before screening each file. Optional local limits can tighten those values. Upload screening supports Cartesian, CoreXY, and CoreXZ printers. Call `upload_gcode` with a simple `.gcode` basename in `name` and the complete UTF-8 file as standard base64 in `bytes`. The decoded limit is 16 MiB.
 
 Use a Klipper profile with an OrcaSlicer, PrusaSlicer, or SuperSlicer header. Before XYZ travel the file must contain `SET_GCODE_OFFSET X=0 Y=0 Z=0 MOVE=0`, then a full `G28`, and establish absolute coordinates with `G90`. Set each axis to a known absolute position before moving it relatively. Finish the file with a newline.
 

@@ -15,7 +15,8 @@ heat = "allow"         # heater targets above 0; Klipper's max_temp still applie
 gcode = "deny"         # screened manual G-code
 restart = "ask"        # Klipper and firmware restarts
 
-# Uncomment and set the actual limits to enable upload_gcode.
+# Uncomment the section to enable upload_gcode. The limits below are optional
+# and can only narrow the hardware limits reported by Klipper.
 # [printers.voron.upload]
 # min = [0, 0, 0]
 # max = [250, 250, 250]

@@ -34,7 +34,7 @@ function endpoint() {
 
 type Era = 'legacy' | 'modern'
 
-async function connect(era: Era, answer?: 'approve' | 'decline') {
+async function connect(era: Era, answer?: 'approve' | 'decline', onApproval?: () => void) {
   const client = new Client(
     { name: 'test', version: '1' },
     {
@@ -43,11 +43,12 @@ async function connect(era: Era, answer?: 'approve' | 'decline') {
     },
   )
   if (answer) {
-    client.setRequestHandler('elicitation/create', async () =>
-      answer === 'approve'
+    client.setRequestHandler('elicitation/create', async () => {
+      onApproval?.()
+      return answer === 'approve'
         ? { action: 'accept', content: { approve: true } }
-        : { action: 'decline' },
-    )
+        : { action: 'decline' }
+    })
   }
   await client.connect(new StreamableHTTPClientTransport(endpoint()))
   return client
@@ -274,5 +275,44 @@ test.each([
   expect(result.isError).toBe(true)
   expect(textOf(result)).toMatch(reason)
   expect(moonraker.uploads).toHaveLength(0)
+  await client.close()
+})
+
+test('upload rechecks live travel limits after approval', async () => {
+  await stopTopsail()
+  await startTopsail('', undefined, '[printers.voron.upload]')
+  const client = await connect('modern', 'approve', () => {
+    moonraker.objects.toolhead!.axis_maximum = [25, 250, 250, 0]
+  })
+  const result = await client.callTool({
+    name: 'upload_gcode', arguments: { name: 'benchy.gcode', bytes: Buffer.from(sliced).toString('base64') },
+  })
+  expect(result.isError).toBe(true)
+  expect(textOf(result)).toMatch(/X30 is outside/)
+  expect(moonraker.uploads).toHaveLength(0)
+  await client.close()
+})
+
+test('both screens use updated heater limits and local caps cannot raise them', async () => {
+  await stopTopsail()
+  await startTopsail('gcode = "allow"\nrestart = "allow"\nstart_print = "allow"', undefined, uploadLimits)
+  const client = await connect('modern')
+  const script = 'M104 S245'
+  const manual = { name: 'run_gcode', arguments: { script } }
+  const file = {
+    name: 'upload_gcode',
+    arguments: { name: 'benchy.gcode', bytes: Buffer.from(sliced + script + '\n').toString('base64') },
+  }
+  expect((await client.callTool(manual)).isError).toBeFalsy()
+  expect((await client.callTool(file)).isError).toBeFalsy()
+
+  moonraker.settings.extruder!.max_temp = 240
+  for (const call of [manual, file]) {
+    const result = await client.callTool(call)
+    expect(result.isError).toBe(true)
+    expect(textOf(result)).toMatch(/240 °C/)
+  }
+  expect(moonraker.uploads).toHaveLength(1)
+  expect(moonraker.calls.filter(({ method }) => method === 'printer.gcode.script')).toHaveLength(1)
   await client.close()
 })

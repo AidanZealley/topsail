@@ -14,7 +14,7 @@ export class FakeMoonraker {
     virtual_sdcard: { progress: 0 },
     extruder: { temperature: 24.5, target: 0 },
     heater_bed: { temperature: 23.1, target: 0 },
-    toolhead: { position: [0, 0, 0, 0], homed_axes: '' },
+    toolhead: { position: [0, 0, 0, 0], homed_axes: '', axis_minimum: [0, 0, 0, 0], axis_maximum: [250, 250, 250, 0] },
     heaters: { available_heaters: ['extruder', 'heater_bed', 'heater_generic chamber'] },
     'heater_generic chamber': { temperature: 22, target: 0 },
   }
@@ -25,7 +25,9 @@ export class FakeMoonraker {
     },
     'gcode_macro _helper': { gcode: 'G28' },
     'gcode_macro park': { gcode: 'G1 X0' },
+    printer: { kinematics: 'corexy' },
     extruder: { max_temp: 300 },
+    heater_bed: { max_temp: 120 },
   }
   apiKey: string | undefined
   readonly uploads: { filename: string; bytes: Buffer; print: string | null }[] = []
