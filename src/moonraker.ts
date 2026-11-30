@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 /**
  * One printer's Moonraker connection: the single owner of its live state.
  *
@@ -112,6 +113,39 @@ export class Moonraker {
       })
       socket.send(JSON.stringify({ jsonrpc: '2.0', method, params, id }))
     })
+  }
+
+  /** Uploads screened bytes and lets Moonraker start or queue the stored file. */
+  async uploadAndPrint(filename: string, bytes: Uint8Array<ArrayBuffer>): Promise<'started' | 'queued' | 'stored'> {
+    const form = new FormData()
+    form.set('root', 'gcodes')
+    form.set('print', 'true')
+    form.set('checksum', createHash('sha256').update(bytes).digest('hex'))
+    form.set('file', new Blob([bytes]), filename)
+    const response = await fetch(new URL('/server/files/upload', this.url), {
+      method: 'POST',
+      headers: this.#apiKey ? { 'X-Api-Key': this.#apiKey } : undefined,
+      body: form,
+      redirect: 'error',
+      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+    })
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new MoonrakerError(`Moonraker returned HTTP ${response.status}.`)
+    }
+    const result = await response.json() as {
+      item?: { root?: string; path?: string; size?: number }
+      print_started?: boolean
+      print_queued?: boolean
+    }
+    if (result.item?.root !== 'gcodes' || result.item.path !== filename ||
+        result.item.size !== bytes.length || typeof result.print_started !== 'boolean' ||
+        typeof result.print_queued !== 'boolean') {
+      throw new MoonrakerError('Unexpected upload response from Moonraker.')
+    }
+    if (result.print_started) return 'started'
+    if (result.print_queued) return 'queued'
+    return 'stored'
   }
 
   #connect(): void {

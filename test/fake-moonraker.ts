@@ -1,4 +1,7 @@
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
 import { once } from 'node:events'
+import { Readable } from 'node:stream'
 import { WebSocketServer, type WebSocket } from 'ws'
 
 type Call = { method: string; params?: Record<string, unknown> }
@@ -25,7 +28,38 @@ export class FakeMoonraker {
     extruder: { max_temp: 300 },
   }
   apiKey: string | undefined
-  #server = new WebSocketServer({ port: 0 })
+  readonly uploads: { filename: string; bytes: Buffer; print: string | null }[] = []
+  uploadOutcome: 'started' | 'queued' | 'stored' = 'started'
+  #http = createServer(async (req, res) => {
+    if (req.method !== 'POST' || req.url !== '/server/files/upload') {
+      res.writeHead(404).end()
+      return
+    }
+    if (this.apiKey && req.headers['x-api-key'] !== this.apiKey) {
+      res.writeHead(401).end()
+      return
+    }
+    const form = await new Response(Readable.toWeb(req) as ReadableStream, {
+      headers: { 'content-type': req.headers['content-type'] ?? '' },
+    }).formData()
+    const file = form.get('file')
+    if (!(file instanceof File) || form.get('root') !== 'gcodes') {
+      res.writeHead(400).end()
+      return
+    }
+    const bytes = Buffer.from(await file.arrayBuffer())
+    if (form.get('checksum') !== createHash('sha256').update(bytes).digest('hex')) {
+      res.writeHead(422).end()
+      return
+    }
+    this.uploads.push({ filename: file.name, bytes, print: form.get('print') as string | null })
+    res.writeHead(201, { 'content-type': 'application/json' }).end(JSON.stringify({
+      item: { path: file.name, root: 'gcodes', size: bytes.length },
+      print_started: this.uploadOutcome === 'started',
+      print_queued: this.uploadOutcome === 'queued',
+    }))
+  })
+  #server = new WebSocketServer({ server: this.#http })
   #sockets = new Set<WebSocket>()
 
   constructor() {
@@ -79,7 +113,8 @@ export class FakeMoonraker {
 
   static async start(): Promise<FakeMoonraker> {
     const fake = new FakeMoonraker()
-    await once(fake.#server, 'listening')
+    fake.#http.listen(0, '127.0.0.1')
+    await once(fake.#http, 'listening')
     return fake
   }
 
@@ -95,6 +130,7 @@ export class FakeMoonraker {
 
   close(): Promise<void> {
     for (const socket of this.#sockets) socket.terminate()
-    return new Promise((resolve) => this.#server.close(() => resolve()))
+    this.#server.close()
+    return new Promise((resolve) => this.#http.close(() => resolve()))
   }
 }

@@ -3,6 +3,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from 'smol-toml'
 import { z } from 'zod'
+import type { UploadLimits } from './gcode.ts'
 
 /**
  * What Topsail does when an agent asks for a gated action: run it, ask the
@@ -21,13 +22,25 @@ const permissionsSchema = z.strictObject({
   start_print: permissionSchema.default('ask'),
   /** Setting heater targets above 0. Klipper's own max_temp still applies; cooling is never gated. */
   heat: permissionSchema.default('allow'),
-  /** Arbitrary G-code, which includes macros. */
+  /** Manual G-code accepted by the command screen. */
   gcode: permissionSchema.default('deny'),
   /** Klipper and firmware restarts. */
   restart: permissionSchema.default('ask'),
 })
 
 export type Permissions = z.infer<typeof permissionsSchema>
+
+const xyz = z.tuple([z.number(), z.number(), z.number()])
+const uploadLimits = z.strictObject({
+  min: xyz,
+  max: xyz,
+  temperatures: z.strictObject({
+    extruder: z.number().positive(),
+    bed: z.number().positive(),
+  }),
+}).refine(({ min, max }) => min.every((value, index) => value < max[index]!), {
+  message: 'Each minimum travel coordinate must be below its maximum.',
+})
 
 const printerSchema = z.strictObject({
   /** Moonraker's address, such as `http://voron.local:7125`. */
@@ -36,6 +49,7 @@ const printerSchema = z.strictObject({
   /** Reads the API key from this environment variable instead. */
   api_key_env: z.string().min(1).optional(),
   permissions: permissionsSchema.prefault({}),
+  upload: uploadLimits.optional(),
 })
 
 const fileSchema = z.strictObject({
@@ -51,6 +65,7 @@ export type PrinterConfig = {
   url: string
   apiKey?: string
   permissions: Permissions
+  upload?: UploadLimits
 }
 
 export class ConfigError extends Error {}
@@ -103,5 +118,6 @@ export function parseConfig(
       printer.api_key ??
       (printer.api_key_env ? env[printer.api_key_env] : undefined),
     permissions: printer.permissions,
+    upload: printer.upload,
   }))
 }

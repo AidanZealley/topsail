@@ -22,6 +22,7 @@ Over HTTP, Topsail needs `TOPSAIL_TOKEN` to listen beyond loopback, and clients 
 | `pause_print`, `resume_print`, `cancel_print` | `control` |
 | `set_temperature` | `heat` (never for 0, which turns a heater off) |
 | `start_print` | `start_print` |
+| `upload_gcode` | `start_print`, plus `heat` for positive heater targets |
 | `run_gcode` | strictest of all printer permissions |
 | `restart_klipper` | `restart` |
 | `emergency_stop` | never gated |
@@ -32,7 +33,17 @@ Every tool takes an optional `printer`, required only when several are configure
 
 A gate set to `ask` puts the question to the person through MCP elicitation. Clients on the 2026-07-28 protocol answer it as an input-required round trip; older clients get an elicitation request, over stdio or a 2025-era HTTP session. If a client can't elicit, Topsail refuses the action rather than letting the model approve it. `ask` trusts the client to show the question to a person.
 
-A raw G-code script or macro can invoke any gated printer action. `run_gcode` therefore refuses the whole script if any permission is `deny`. If any permission is `ask` and none is `deny`, Topsail asks once for the whole script. Running raw G-code without approval requires every printer permission to be `allow`.
+`run_gcode` uses the same command and temperature checks as `upload_gcode`. It applies the strictest printer permission to the whole script. Use the dedicated tools for gated actions such as restarting Klipper.
+
+## Upload sliced G-code
+
+Configure `[printers.<name>.upload]` with XYZ travel bounds in millimetres and extruder and bed temperature caps in Celsius. Call `upload_gcode` with a simple `.gcode` basename in `name` and the complete UTF-8 file as standard base64 in `bytes`. The decoded limit is 16 MiB.
+
+Use a Klipper profile with an OrcaSlicer, PrusaSlicer, or SuperSlicer header. Before XYZ travel the file must contain `SET_GCODE_OFFSET X=0 Y=0 Z=0 MOVE=0`, then a full `G28`, and establish absolute coordinates with `G90`. Set each axis to a known absolute position before moving it relatively. Finish the file with a newline.
+
+The screen accepts a limited set of built-in commands, including linear moves, heater targets, and extrusion modes. Configure slicer start and end sequences accordingly. It refuses custom macros, arc moves, XYZ coordinate resets via `G92`, and commands outside the allowlist. Bounds apply to programmed moves and assume trusted Klipper configuration and standard command behaviour. Use a Moonraker configuration that preserves uploaded G-code.
+
+Topsail writes upload results to stderr as JSON. Each accepted upload gets a unique stored filename. The tool reports whether Moonraker started or queued it. If the outcome is unknown, check Moonraker before retrying.
 
 ## Develop
 

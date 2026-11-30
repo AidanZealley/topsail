@@ -12,8 +12,14 @@ api_key_env = "VORON_API_KEY"
 control = "allow"      # pause, resume, cancel
 start_print = "ask"
 heat = "allow"         # heater targets above 0; Klipper's max_temp still applies
-gcode = "deny"         # arbitrary G-code and macros
+gcode = "deny"         # screened manual G-code
 restart = "ask"        # Klipper and firmware restarts
+
+# Uncomment and set the actual limits to enable upload_gcode.
+# [printers.voron.upload]
+# min = [0, 0, 0]
+# max = [250, 250, 250]
+# temperatures = { extruder = 260, bed = 110 }
 
 [printers.ender]
 url = "http://ender.local:7125"

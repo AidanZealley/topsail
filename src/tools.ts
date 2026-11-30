@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type {
   CallToolResult,
   InputRequiredResult,
@@ -9,6 +10,7 @@ import { z } from 'zod'
 import { decide, gcodePermission } from './approval.ts'
 import type { Permission, Permissions } from './config.ts'
 import type { Fleet, Printer } from './fleet.ts'
+import { decodeGcode, screenGcode } from './gcode.ts'
 import { describeLink, errorMessage } from './moonraker.ts'
 
 type Result = CallToolResult | InputRequiredResult
@@ -227,6 +229,74 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
       done(printer, 'printer.print.start', `Started ${filename}.`, { filename }),
   )
 
+  server.registerTool(
+    'upload_gcode',
+    {
+      description: 'Screen a sliced G-code file, upload it to Moonraker, and start or queue the print. Check the bed is clear first.',
+      annotations: DESTRUCTIVE,
+      inputSchema: z.object({
+        printer: printerArg,
+        name: z.string().regex(/^[a-z0-9][a-z0-9 ._-]{0,127}\.gcode$/i).describe('G-code filename without a path.'),
+        bytes: z.string().describe('The complete sliced file as standard base64 (up to 16 MiB decoded).'),
+      }),
+    },
+    async ({ printer: printerName, name, bytes: encoded }, ctx: ServerContext): Promise<Result> => {
+      const id = randomUUID()
+      const audit = {
+        tool: 'upload_gcode',
+        source: 'mcp',
+        client: server.server.getClientVersion()?.name,
+        id,
+        name,
+        printer: printerName,
+        size: 0,
+      }
+      let verdict = 'rejected'
+      let outcome = 'refused'
+      let storedName: string | undefined
+      try {
+        const bytes = decodeGcode(encoded)
+        audit.size = bytes.length
+        const printer = fleet.get(printerName)
+        audit.printer = printer.config.name
+        const upload = printer.config.upload
+        if (!upload) throw new Error('Configure upload limits for this printer first.')
+        const script = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+        const { heats } = screenGcode(script, { upload })
+        verdict = 'passed'
+
+        const { start_print, heat } = printer.config.permissions
+        const required = heats ? [start_print, heat] : [start_print]
+        const permission = required.includes('deny') ? 'deny' : required.includes('ask') ? 'ask' : 'allow'
+        const decision = decide(
+          server, ctx, permission,
+          `Upload and print ${name} (${bytes.length} bytes) on ${printer.config.name}? Make sure the bed is clear.`,
+        )
+        if (decision.type === 'return') {
+          outcome = 'content' in decision.result ? 'permission refused' : 'approval requested'
+          return decision.result
+        }
+
+        storedName = `${name.slice(0, -6)}-${id}.gcode`
+        outcome = 'unknown'
+        console.error(JSON.stringify({ ...audit, verdict, outcome: 'upload requested', storedName }))
+        outcome = await printer.moonraker.uploadAndPrint(storedName, bytes)
+        if (outcome === 'stored') {
+          return { ...text(`Uploaded ${storedName}, but Moonraker did not start or queue it.`), isError: true }
+        }
+        return json({ filename: storedName, outcome })
+      } catch (error) {
+        const reason = errorMessage(error)
+        const message = storedName
+          ? `Upload or print outcome for ${storedName} is unknown. Check Moonraker before retrying. ${reason}`
+          : reason
+        return { ...text(message), isError: true }
+      } finally {
+        console.error(JSON.stringify({ ...audit, verdict, outcome, storedName }))
+      }
+    },
+  )
+
   printerTool(
     'set_temperature',
     {
@@ -295,7 +365,7 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
     'run_gcode',
     {
       description:
-        "Run G-code or a Klipper macro under the printer's strictest permission. Waits for it to finish, up to 5 minutes.",
+        "Run screened G-code under the printer's strictest permission. Waits for it to finish, up to 5 minutes.",
       annotations: DESTRUCTIVE,
       input: { script: z.string().min(1).describe('One or more lines of G-code.') },
       gate: {
@@ -304,6 +374,7 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
       },
     },
     async (printer, { script }) => {
+      screenGcode(script, { temperatures: printer.config.upload?.temperatures })
       await printer.moonraker.call('printer.gcode.script', { script }, 300_000)
       return text('Done.')
     },
