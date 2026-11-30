@@ -1,4 +1,3 @@
-import type { PrinterConfig } from './config.ts'
 import type { Moonraker } from './moonraker.ts'
 
 export const MAX_GCODE_BYTES = 16 * 1024 * 1024
@@ -24,7 +23,6 @@ type ScreenLimits = { temperatures: Temperatures; upload?: TravelLimits }
 
 export async function readGcodeLimits(
   moonraker: Moonraker,
-  overrides: PrinterConfig['upload'],
   file: boolean,
 ): Promise<ScreenLimits> {
   const { status } = await moonraker.call<{
@@ -41,8 +39,8 @@ export async function readGcodeLimits(
   const settings = status?.configfile?.settings
   if (!settings) throw new Error('Klipper did not report its active configuration.')
   const temperatures = {
-    extruder: extruderLimit(settings, overrides?.temperatures?.extruder),
-    bed: heaterLimit(settings.heater_bed?.max_temp, overrides?.temperatures?.bed),
+    extruder: extruderLimit(settings),
+    bed: heaterLimit(settings.heater_bed?.max_temp),
   }
   if (!file) return { temperatures }
   const kinematics = settings.printer?.kinematics
@@ -53,8 +51,6 @@ export async function readGcodeLimits(
   const max = travelCoordinates(status.toolhead?.axis_maximum)
   if (!min || !max) throw new Error('Klipper did not report usable XYZ travel limits.')
   for (const [index, axis] of AXES.entries()) {
-    min[index] = Math.max(min[index]!, overrides?.min?.[index] ?? -Infinity)
-    max[index] = Math.min(max[index]!, overrides?.max?.[index] ?? Infinity)
     if (min[index]! >= max[index]!) throw new Error(`No usable ${axis} travel range for upload screening.`)
   }
   return { temperatures, upload: { min, max } }
@@ -63,21 +59,20 @@ export async function readGcodeLimits(
 // Untargeted heater commands use whichever extruder is active when the job runs.
 function extruderLimit(
   settings: Record<string, { max_temp?: unknown }>,
-  override: number | undefined,
 ): number | undefined {
-  let limit = heaterLimit(settings.extruder?.max_temp, override)
+  let limit = heaterLimit(settings.extruder?.max_temp)
   for (const [name, config] of Object.entries(settings)) {
     if (!/^extruder[0-9]+$/.test(name)) continue
-    const cap = heaterLimit(config.max_temp, override)
+    const cap = heaterLimit(config.max_temp)
     if (limit === undefined || cap === undefined) return undefined
     limit = Math.min(limit, cap)
   }
   return limit
 }
 
-function heaterLimit(value: unknown, override: number | undefined): number | undefined {
+function heaterLimit(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined
-  return Math.min(value, override ?? Infinity)
+  return value
 }
 
 function travelCoordinates(value: unknown): TravelLimits['min'] | undefined {

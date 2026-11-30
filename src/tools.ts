@@ -259,10 +259,8 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
         audit.size = bytes.length
         const printer = fleet.get(printerName)
         audit.printer = printer.config.name
-        const upload = printer.config.upload
-        if (!upload) throw new Error('Enable uploads for this printer in Topsail’s config first.')
         const script = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
-        const { heats } = screenGcode(script, await readGcodeLimits(printer.moonraker, upload, true))
+        const { heats } = screenGcode(script, await readGcodeLimits(printer.moonraker, true))
         verdict = 'passed'
 
         const { start_print, heat } = printer.config.permissions
@@ -374,7 +372,7 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
       },
     },
     async (printer, { script }) => {
-      screenGcode(script, await readGcodeLimits(printer.moonraker, printer.config.upload, false))
+      screenGcode(script, await readGcodeLimits(printer.moonraker, false))
       await printer.moonraker.call('printer.gcode.script', { script }, 300_000)
       return text('Done.')
     },

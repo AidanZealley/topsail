@@ -29,18 +29,6 @@ const permissionsSchema = z.strictObject({
 
 export type Permissions = z.infer<typeof permissionsSchema>
 
-const xyz = z.tuple([z.number(), z.number(), z.number()])
-const uploadLimits = z.strictObject({
-  min: xyz.optional(),
-  max: xyz.optional(),
-  temperatures: z.strictObject({
-    extruder: z.number().positive().optional(),
-    bed: z.number().positive().optional(),
-  }).optional(),
-}).refine(({ min, max }) => !min || !max || min.every((value, index) => value < max[index]!), {
-  message: 'Each minimum travel coordinate must be below its maximum.',
-})
-
 const printerSchema = z.strictObject({
   /** Moonraker's address, such as `http://voron.local:7125`. */
   url: z.url({ protocol: /^https?$/ }),
@@ -48,7 +36,6 @@ const printerSchema = z.strictObject({
   /** Reads the API key from this environment variable instead. */
   api_key_env: z.string().min(1).optional(),
   permissions: permissionsSchema.prefault({}),
-  upload: uploadLimits.optional(),
 })
 
 const fileSchema = z.strictObject({
@@ -64,7 +51,6 @@ export type PrinterConfig = {
   url: string
   apiKey?: string
   permissions: Permissions
-  upload?: z.infer<typeof uploadLimits>
 }
 
 export class ConfigError extends Error {}
@@ -117,6 +103,5 @@ export function parseConfig(
       printer.api_key ??
       (printer.api_key_env ? env[printer.api_key_env] : undefined),
     permissions: printer.permissions,
-    upload: printer.upload,
   }))
 }
