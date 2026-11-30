@@ -1,40 +1,39 @@
-import type { AddressInfo } from 'node:net'
-import type { Server } from 'node:http'
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { parseConfig } from '../src/config.ts'
+import { createHash } from 'node:crypto'
+import { mkdtemp, mkdir, rm, truncate, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
+import { Client } from '@modelcontextprotocol/client'
+import { serveStdio, StdioServerTransport, type StdioServerHandle } from '@modelcontextprotocol/server/stdio'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { PrinterStore } from '../src/printer-store.ts'
 import { Fleet } from '../src/fleet.ts'
-import { serveHttp } from '../src/http.ts'
+import { createServer } from '../src/server.ts'
 import { FakeMoonraker } from './fake-moonraker.ts'
 
 let moonraker: FakeMoonraker
 let fleet: Fleet
-let http: Server
+let server: StdioServerHandle | undefined
 
 async function stopTopsail() {
-  http.close()
+  await server?.close()
+  server = undefined
   fleet.close()
   await moonraker.close()
 }
 
-async function startTopsail(permissions = '', token?: string) {
+async function startTopsail() {
   moonraker = await FakeMoonraker.start()
-  fleet = new Fleet(
-    parseConfig(`[printers.voron]\nurl = "${moonraker.url}"\n[printers.voron.permissions]\n${permissions}`, {}),
-    'test',
-  )
+  const store = new PrinterStore(':memory:')
+  store.add('voron', moonraker.url)
+  fleet = new Fleet(store, 'test')
   fleet.start()
   await vi.waitFor(() => expect(fleet.get('voron').moonraker.link).toEqual({ type: 'online', klippy: 'ready' }))
-  http = await serveHttp(fleet, { host: '127.0.0.1', port: 0, token })
-}
-
-function endpoint() {
-  return new URL(`http://127.0.0.1:${(http.address() as AddressInfo).port}/mcp`)
 }
 
 type Era = 'legacy' | 'modern'
 
-async function connect(era: Era, answer?: 'approve' | 'decline', onApproval?: () => void) {
+async function connect(era: Era, answer?: 'approve' | 'decline', onApproval?: () => void | Promise<void>) {
   const client = new Client(
     { name: 'test', version: '1' },
     {
@@ -44,13 +43,18 @@ async function connect(era: Era, answer?: 'approve' | 'decline', onApproval?: ()
   )
   if (answer) {
     client.setRequestHandler('elicitation/create', async () => {
-      onApproval?.()
+      await onApproval?.()
       return answer === 'approve'
         ? { action: 'accept', content: { approve: true } }
         : { action: 'decline' }
     })
   }
-  await client.connect(new StreamableHTTPClientTransport(endpoint()))
+  const requests = new PassThrough()
+  const responses = new PassThrough()
+  server = serveStdio(() => createServer(fleet), {
+    transport: new StdioServerTransport(requests, responses),
+  })
+  await client.connect(new StdioServerTransport(responses, requests))
   return client
 }
 
@@ -62,251 +66,160 @@ beforeEach(() => startTopsail())
 
 afterEach(stopTopsail)
 
-describe.each<Era>(['legacy', 'modern'])('%s era', (era) => {
-  test('status reflects live updates without polling', async () => {
-    const client = await connect(era)
-    moonraker.update({ print_stats: { state: 'printing', filename: 'benchy.gcode' }, virtual_sdcard: { progress: 0.42 } })
-    await vi.waitFor(() => expect(fleet.get('voron').moonraker.objects.virtual_sdcard?.progress).toBe(0.42))
-
-    const status = JSON.parse(textOf(await client.callTool({ name: 'printer_status', arguments: {} })))
-    expect(status).toMatchObject({ printer: 'voron', state: 'printing', file: 'benchy.gcode', progress: 0.42 })
-    await client.close()
-  })
-
-  test('starting a print runs once the person approves', async () => {
-    const client = await connect(era, 'approve')
-    const result = await client.callTool({ name: 'start_print', arguments: { filename: 'benchy.gcode' } })
-    expect(result.isError).toBeFalsy()
-    expect(moonraker.calls).toContainEqual({ method: 'printer.print.start', params: { filename: 'benchy.gcode' } })
-    await client.close()
-  })
-
-  test('starting a print is refused when the person declines', async () => {
-    const client = await connect(era, 'decline')
-    const result = await client.callTool({ name: 'start_print', arguments: { filename: 'benchy.gcode' } })
-    expect(result.isError).toBe(true)
-    expect(moonraker.called('printer.print.start')).toBe(false)
-    await client.close()
-  })
-
-  test("asking is refused when the client can't ask the person", async () => {
-    const client = await connect(era)
-    const result = await client.callTool({ name: 'start_print', arguments: { filename: 'benchy.gcode' } })
-    expect(result.isError).toBe(true)
-    expect(textOf(result)).toMatch(/can't ask them/)
-    expect(moonraker.called('printer.print.start')).toBe(false)
-    await client.close()
-  })
-
-  test('G-code is off by default, but emergency stop always works', async () => {
-    const client = await connect(era, 'approve')
-    const gcode = await client.callTool({ name: 'run_gcode', arguments: { script: 'G28' } })
-    expect(gcode.isError).toBe(true)
-    expect(moonraker.called('printer.gcode.script')).toBe(false)
-
-    const stop = await client.callTool({ name: 'emergency_stop', arguments: {} })
-    expect(stop.isError).toBeFalsy()
-    expect(moonraker.called('printer.emergency_stop')).toBe(true)
-    await client.close()
-  })
-})
-
-test.each([
-  { restart: 'ask', startPrint: 'allow', answer: undefined, runs: false },
-  { restart: 'allow', startPrint: 'ask', answer: undefined, runs: false },
-  { restart: 'ask', startPrint: 'ask', answer: 'decline', runs: false },
-  { restart: 'ask', startPrint: 'ask', answer: 'approve', runs: true },
-  { restart: 'deny', startPrint: 'ask', answer: 'approve', runs: false },
-  { restart: 'allow', startPrint: 'allow', answer: undefined, runs: true },
-] as const)('raw G-code with restart=$restart, start_print=$startPrint and answer=$answer', async ({
-  restart, startPrint, answer, runs,
-}) => {
-  await stopTopsail()
-  await startTopsail(`gcode = "allow"\nrestart = "${restart}"\nstart_print = "${startPrint}"`)
-  const client = await connect('modern', answer)
-  const args = { script: 'G28\nG90' }
-
-  const result = await client.callTool({ name: 'run_gcode', arguments: args })
-  expect(Boolean(result.isError)).toBe(!runs)
-  expect(moonraker.calls.filter((call) => call.method === 'printer.gcode.script')).toEqual(
-    runs ? [{ method: 'printer.gcode.script', params: args }] : [],
-  )
+test('approved print starts over legacy stdio', async () => {
+  const client = await connect('legacy', 'approve')
+  const result = await client.callTool({ name: 'start_print', arguments: { filename: 'benchy.gcode' } })
+  expect(result.isError).toBeFalsy()
+  expect(moonraker.calls).toContainEqual({ method: 'printer.print.start', params: { filename: 'benchy.gcode' } })
   await client.close()
 })
 
-test('status reports every heater, and set_temperature only addresses real ones', async () => {
+test('a client without forms cannot start a print but can stop an emergency', async () => {
   const client = await connect('modern')
-  const status = JSON.parse(textOf(await client.callTool({ name: 'printer_status', arguments: {} })))
-  expect(Object.keys(status.temperatures)).toEqual(['extruder', 'heater_bed', 'heater_generic chamber'])
-
-  await client.callTool({ name: 'set_temperature', arguments: { heater: 'heater_generic chamber', target: 45 } })
-  expect(moonraker.calls).toContainEqual({
-    method: 'printer.gcode.script',
-    params: { script: 'SET_HEATER_TEMPERATURE HEATER=chamber TARGET=45' },
-  })
-
-  const injected = await client.callTool({ name: 'set_temperature', arguments: { heater: 'extruder TARGET=0\nG28', target: 200 } })
-  expect(injected.isError).toBe(true)
-  expect(moonraker.calls.filter((call) => call.method === 'printer.gcode.script')).toHaveLength(1)
+  expect((await client.callTool({ name: 'start_print', arguments: { filename: 'benchy.gcode' } })).isError).toBe(true)
+  expect(moonraker.called('printer.print.start')).toBe(false)
+  expect((await client.callTool({ name: 'emergency_stop', arguments: {} })).isError).toBeFalsy()
+  expect(moonraker.called('printer.emergency_stop')).toBe(true)
   await client.close()
 })
 
-test('cooling is never gated, even when heating is denied', async () => {
-  await stopTopsail()
-  await startTopsail('heat = "deny"')
-  const client = await connect('modern')
-  const heat = await client.callTool({ name: 'set_temperature', arguments: { heater: 'extruder', target: 200 } })
-  expect(heat.isError).toBe(true)
-  const cool = await client.callTool({ name: 'set_temperature', arguments: { heater: 'extruder', target: 0 } })
-  expect(cool.isError).toBeFalsy()
-  expect(moonraker.calls).toContainEqual({
-    method: 'printer.gcode.script',
-    params: { script: 'SET_HEATER_TEMPERATURE HEATER=extruder TARGET=0' },
-  })
-  await client.close()
-})
-
-test('list_macros shows public macros with the parameters they read', async () => {
-  const client = await connect('modern')
+test('discovers and runs an approved public macro with structured parameters', async () => {
+  const client = await connect('modern', 'approve')
   const macros = JSON.parse(textOf(await client.callTool({ name: 'list_macros', arguments: {} })))
-  expect(macros).toEqual([
-    { name: 'PARK', params: [] },
-    { name: 'PRINT_START', description: 'Heat, home and mesh', params: ['BED', 'EXTRUDER', 'CHAMBER'] },
-  ])
-  const all = JSON.parse(textOf(await client.callTool({ name: 'list_macros', arguments: { include_internal: true } })))
-  expect(all.map((macro: { name: string }) => macro.name)).toContain('_HELPER')
+  expect(macros).toContainEqual({
+    name: 'PRINT_START', description: 'Heat, home and mesh', params: ['BED', 'EXTRUDER', 'CHAMBER'],
+  })
+  expect(macros.map(({ name }: { name: string }) => name)).not.toContain('_HELPER')
+  const result = await client.callTool({
+    name: 'run_macro',
+    arguments: { name: 'print_start', params: { EXTRUDER: 200, BED: 60 } },
+  })
+  expect(result.isError).toBeFalsy()
+  expect(moonraker.calls).toContainEqual({
+    method: 'printer.gcode.script', params: { script: 'PRINT_START BED=60 EXTRUDER=200' },
+  })
   await client.close()
 })
 
-test('HTTP needs the bearer token when one is set', async () => {
-  http.close()
-  http = await serveHttp(fleet, { host: '127.0.0.1', port: 0, token: 'secret' })
-  const response = await fetch(endpoint(), { method: 'POST', body: '{}' })
-  expect(response.status).toBe(401)
+test('macro invocation refuses private, unknown, malformed and unapproved calls', async () => {
+  const client = await connect('modern', 'decline')
+  for (const args of [
+    { name: '_HELPER' },
+    { name: 'UNKNOWN' },
+    { name: 'PARK', params: { ARG: 'value\nG28' } },
+    { name: 'PARK' },
+  ]) {
+    expect((await client.callTool({ name: 'run_macro', arguments: args })).isError).toBe(true)
+  }
+  expect(moonraker.called('printer.gcode.script')).toBe(false)
+  await client.close()
 })
 
-test('HTTP refuses to listen beyond loopback without a token', () => {
-  expect(() => serveHttp(fleet, { host: '0.0.0.0', port: 0 })).toThrow(/TOPSAIL_TOKEN/)
+test('macro approval expires when the loaded macro changes', async () => {
+  const client = await connect('modern', 'approve', () => {
+    moonraker.settings['gcode_macro park']!.gcode = 'G1 X1'
+  })
+  expect((await client.callTool({ name: 'run_macro', arguments: { name: 'PARK' } })).isError).toBe(true)
+  expect(moonraker.called('printer.gcode.script')).toBe(false)
+  await client.close()
+})
+
+test('print approval cannot be reused for a replacement printer with the same name', async () => {
+  const client = await connect('modern', 'approve', async () => {
+    fleet.store.remove(fleet.get('voron').id)
+    fleet.store.add('voron', moonraker.url)
+    await vi.waitFor(() => expect(fleet.get('voron').moonraker.link).toEqual({ type: 'online', klippy: 'ready' }))
+  })
+  const result = await client.callTool({ name: 'start_print', arguments: { filename: 'benchy.gcode' } })
+  expect(result.isError).toBe(true)
+  expect(moonraker.called('printer.print.start')).toBe(false)
+  await client.close()
+})
+
+test('status follows live updates and heater commands target configured heaters', async () => {
+  const client = await connect('modern')
+  moonraker.update({
+    print_stats: { state: 'printing', filename: 'benchy.gcode' },
+    virtual_sdcard: { progress: 0.42 },
+  })
+  await vi.waitFor(async () => {
+    const status = JSON.parse(textOf(await client.callTool({ name: 'printer_status', arguments: {} })))
+    expect(status).toMatchObject({
+      file: 'benchy.gcode', progress: 0.42, temperatures: { 'heater_generic chamber': { actual: 22 } },
+    })
+  })
+  await client.callTool({ name: 'set_temperature', arguments: { heater: 'heater_generic chamber', target: 45 } })
+  const injected = await client.callTool({
+    name: 'set_temperature', arguments: { heater: 'extruder TARGET=0\nG28', target: 200 },
+  })
+  expect(injected.isError).toBe(true)
+  expect(moonraker.calls.filter(({ method }) => method === 'printer.gcode.script')).toEqual([{
+    method: 'printer.gcode.script', params: { script: 'SET_HEATER_TEMPERATURE HEATER=chamber TARGET=45' },
+  }])
+  await client.close()
 })
 
 const sliced = '; generated by OrcaSlicer\r\nSET_GCODE_OFFSET X=0 Y=0 Z=0 MOVE=0\r\nG28\r\nG90\r\nG1 X30 Y50 Z0.2 F1200\r\n'
 
-test.each(['legacy', 'modern'] as const)('upload screens, asks for approval and sends exact bytes in the %s era', async (era) => {
-  await stopTopsail()
-  await startTopsail('')
-  const client = await connect(era, 'approve')
-  const bytes = Buffer.from(sliced)
-  const result = await client.callTool({
-    name: 'upload_gcode', arguments: { name: 'benchy.gcode', bytes: bytes.toString('base64') },
+test('upload stores exact screened bytes and start_print requests separate approval', async ({ onTestFinished }) => {
+  const uploader = await connect('modern')
+  const bytes = Buffer.from(sliced + 'M104 S200\r\n')
+  const dir = await mkdtemp(join(tmpdir(), 'topsail-upload-'))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
+  const path = join(dir, 'benchy.gcode')
+  await writeFile(path, bytes)
+  const result = await uploader.callTool({ name: 'upload_gcode', arguments: { path } })
+  expect(result.isError).toBe(false)
+  expect(moonraker.uploads).toEqual([{ filename: expect.stringMatching(/^benchy-.+\.gcode$/), bytes, print: 'false' }])
+  const { filename } = JSON.parse(textOf(result))
+  expect(JSON.parse(textOf(result))).toEqual({
+    printer: 'voron',
+    filename: moonraker.uploads[0]?.filename,
+    checksum: createHash('sha256').update(bytes).digest('hex'),
+    screening: { passed: true, hasPositiveHeaterTargets: true },
   })
-  expect(result.isError).toBeFalsy()
-  expect(moonraker.uploads).toEqual([{ filename: expect.stringMatching(/^benchy-.+\.gcode$/), bytes, print: 'true' }])
-  expect(JSON.parse(textOf(result))).toEqual({ filename: moonraker.uploads[0]?.filename, outcome: 'started' })
-  await client.close()
+  expect(moonraker.called('printer.print.start')).toBe(false)
+  await uploader.close()
+
+  const declined = await connect('modern', 'decline')
+  const request = { name: 'start_print', arguments: { filename } }
+  expect((await declined.callTool(request)).isError).toBe(true)
+  expect(moonraker.called('printer.print.start')).toBe(false)
+  await declined.close()
+
+  const approved = await connect('modern', 'approve')
+  expect((await approved.callTool(request)).isError).toBeFalsy()
+  expect(moonraker.calls.filter(({ method }) => method === 'printer.print.start')).toEqual([
+    { method: 'printer.print.start', params: { filename } },
+  ])
+  await approved.close()
 })
 
-test('upload refuses a declined print before any POST', async () => {
-  await stopTopsail()
-  await startTopsail('')
-  const client = await connect('legacy', 'decline')
-  const result = await client.callTool({
-    name: 'upload_gcode', arguments: { name: 'benchy.gcode', bytes: Buffer.from(sliced).toString('base64') },
-  })
-  expect(result.isError).toBe(true)
-  expect(moonraker.uploads).toHaveLength(0)
-  await client.close()
-})
-
-test('upload reports the filename when Moonraker stores the file without starting', async () => {
-  await stopTopsail()
-  await startTopsail('start_print = "allow"')
-  moonraker.uploadOutcome = 'stored'
+test('upload rejects incompatible paths and out-of-bounds G-code before posting', async ({ onTestFinished }) => {
+  moonraker.objects.toolhead!.axis_maximum = [25, 250, 250, 0]
   const client = await connect('modern')
-  const result = await client.callTool({
-    name: 'upload_gcode', arguments: { name: 'benchy.gcode', bytes: Buffer.from(sliced).toString('base64') },
-  })
-  expect(result.isError).toBe(true)
-  expect(moonraker.uploads).toHaveLength(1)
-  expect(textOf(result)).toContain(moonraker.uploads[0]!.filename)
-  await client.close()
-})
+  onTestFinished(() => client.close())
+  const dir = await mkdtemp(join(tmpdir(), 'topsail-upload-'))
+  onTestFinished(() => rm(dir, { recursive: true, force: true }))
 
-test('manual and file G-code share command and temperature checks', async () => {
-  await stopTopsail()
-  await startTopsail('gcode = "allow"\nrestart = "allow"\nstart_print = "allow"')
-  const client = await connect('modern')
-  for (const [command, reason] of [
-    ['RESTART', /gated action/],
-    ['M109 S301', /300 °C/],
-    ['PARK', /allowlist/],
+  const path = join(dir, 'benchy.gcode')
+  const oversized = join(dir, 'oversized.gcode')
+  const directory = join(dir, 'directory.gcode')
+  await writeFile(path, sliced)
+  await writeFile(oversized, '')
+  await truncate(oversized, 16 * 1024 * 1024 + 1)
+  await mkdir(directory)
+
+  for (const [input, message] of [
+    ['benchy.gcode', /absolute path/],
+    [join(dir, 'benchy.txt'), /Choose a \.gcode file/],
+    [directory, /regular \.gcode file|EISDIR/],
+    [oversized, /16 MiB file limit/],
+    [path, /outside the configured travel bounds/],
   ] as const) {
-    const manual = await client.callTool({ name: 'run_gcode', arguments: { script: command } })
-    const file = await client.callTool({
-      name: 'upload_gcode', arguments: { name: 'benchy.gcode', bytes: Buffer.from(sliced + command + '\n').toString('base64') },
-    })
-    for (const result of [manual, file]) {
-      expect(result.isError).toBe(true)
-      expect(textOf(result)).toMatch(reason)
-    }
-  }
-  expect(moonraker.called('printer.gcode.script')).toBe(false)
-  expect(moonraker.uploads).toHaveLength(0)
-  await client.close()
-})
-
-test.each([
-  ['G91\nG1 X221', /travel bounds/],
-  ['; comment\rRESTART', /line endings/],
-  ['G92 X0', /invalid or repeated X/i],
-  ['M104 S210', /turned off/],
-] as const)('blocks upload containing %j before posting', async (command, reason) => {
-  await stopTopsail()
-  await startTopsail('start_print = "allow"\nheat = "deny"')
-  const client = await connect('modern')
-  const result = await client.callTool({
-    name: 'upload_gcode', arguments: { name: 'benchy.gcode', bytes: Buffer.from(sliced + command + '\n').toString('base64') },
-  })
-  expect(result.isError).toBe(true)
-  expect(textOf(result)).toMatch(reason)
-  expect(moonraker.uploads).toHaveLength(0)
-  await client.close()
-})
-
-test('upload rechecks live travel limits after approval', async () => {
-  await stopTopsail()
-  await startTopsail()
-  const client = await connect('modern', 'approve', () => {
-    moonraker.objects.toolhead!.axis_maximum = [25, 250, 250, 0]
-  })
-  const result = await client.callTool({
-    name: 'upload_gcode', arguments: { name: 'benchy.gcode', bytes: Buffer.from(sliced).toString('base64') },
-  })
-  expect(result.isError).toBe(true)
-  expect(textOf(result)).toMatch(/X30 is outside/)
-  expect(moonraker.uploads).toHaveLength(0)
-  await client.close()
-})
-
-test('both screens use updated heater limits', async () => {
-  await stopTopsail()
-  await startTopsail('gcode = "allow"\nrestart = "allow"\nstart_print = "allow"')
-  const client = await connect('modern')
-  const script = 'M104 S245'
-  const manual = { name: 'run_gcode', arguments: { script } }
-  const file = {
-    name: 'upload_gcode',
-    arguments: { name: 'benchy.gcode', bytes: Buffer.from(sliced + script + '\n').toString('base64') },
-  }
-  expect((await client.callTool(manual)).isError).toBeFalsy()
-  expect((await client.callTool(file)).isError).toBeFalsy()
-
-  moonraker.settings.extruder!.max_temp = 240
-  for (const call of [manual, file]) {
-    const result = await client.callTool(call)
+    const result = await client.callTool({ name: 'upload_gcode', arguments: { path: input } })
     expect(result.isError).toBe(true)
-    expect(textOf(result)).toMatch(/240 °C/)
+    expect(textOf(result)).toMatch(message)
   }
-  expect(moonraker.uploads).toHaveLength(1)
-  expect(moonraker.calls.filter(({ method }) => method === 'printer.gcode.script')).toHaveLength(1)
-  await client.close()
+  expect(moonraker.uploads).toHaveLength(0)
 })

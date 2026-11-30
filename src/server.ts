@@ -1,18 +1,14 @@
 import { createRequire } from 'node:module'
 import { McpServer } from '@modelcontextprotocol/server'
 import type { Fleet } from './fleet.ts'
-import { registerTools } from './tools.ts'
+import { registerTools } from './tools/index.ts'
 
 export const VERSION: string = createRequire(import.meta.url)('../package.json').version
 
 const INSTRUCTIONS = `Topsail controls Klipper 3D printers through Moonraker.
-Call list_printers first when more than one printer may be configured.
+Call list_printers to find available printers. If the fleet is empty, offer to help the user set one up with add_printer.
 Use emergency_stop without hesitation if a print is visibly failing dangerously.`
 
-/**
- * A fresh MCP server over the shared fleet. The SDK builds one per HTTP
- * request or stdio connection; printer state lives in the fleet, not here.
- */
 export function createServer(fleet: Fleet): McpServer {
   const server = new McpServer(
     { name: 'topsail', version: VERSION },

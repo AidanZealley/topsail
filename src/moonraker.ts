@@ -58,7 +58,6 @@ export class Moonraker {
   objects: PrinterObjects = {}
 
   readonly url: string
-  readonly #apiKey: string | undefined
   readonly #clientVersion: string
   #socket: WebSocket | undefined
   #pending = new Map<number, Pending>()
@@ -67,9 +66,8 @@ export class Moonraker {
   #retryTimer: NodeJS.Timeout | undefined
   #closed = false
 
-  constructor(options: { url: string; apiKey?: string; clientVersion: string }) {
+  constructor(options: { url: string; clientVersion: string }) {
     this.url = options.url
-    this.#apiKey = options.apiKey
     this.#clientVersion = options.clientVersion
   }
 
@@ -115,16 +113,16 @@ export class Moonraker {
     })
   }
 
-  /** Uploads screened bytes and lets Moonraker start or queue the stored file. */
-  async uploadAndPrint(filename: string, bytes: Uint8Array<ArrayBuffer>): Promise<'started' | 'queued' | 'stored'> {
+  /** Stores screened bytes in the Moonraker G-code directory. */
+  async uploadGcode(filename: string, bytes: Uint8Array<ArrayBuffer>): Promise<{ filename: string; checksum: string }> {
+    const checksum = createHash('sha256').update(bytes).digest('hex')
     const form = new FormData()
     form.set('root', 'gcodes')
-    form.set('print', 'true')
-    form.set('checksum', createHash('sha256').update(bytes).digest('hex'))
+    form.set('print', 'false')
+    form.set('checksum', checksum)
     form.set('file', new Blob([bytes]), filename)
     const response = await fetch(new URL('/server/files/upload', this.url), {
       method: 'POST',
-      headers: this.#apiKey ? { 'X-Api-Key': this.#apiKey } : undefined,
       body: form,
       redirect: 'error',
       signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
@@ -138,14 +136,15 @@ export class Moonraker {
       print_started?: boolean
       print_queued?: boolean
     }
+    if (result.print_started === true || result.print_queued === true) {
+      throw new MoonrakerError('Moonraker reported a print started or queued after a storage-only upload.')
+    }
     if (result.item?.root !== 'gcodes' || result.item.path !== filename ||
         result.item.size !== bytes.length || typeof result.print_started !== 'boolean' ||
         typeof result.print_queued !== 'boolean') {
       throw new MoonrakerError('Unexpected upload response from Moonraker.')
     }
-    if (result.print_started) return 'started'
-    if (result.print_queued) return 'queued'
-    return 'stored'
+    return { filename: result.item.path, checksum }
   }
 
   #connect(): void {
@@ -185,7 +184,6 @@ export class Moonraker {
         version: this.#clientVersion,
         type: 'other',
         url: 'https://github.com/AidanZealley/topsail',
-        ...(this.#apiKey ? { api_key: this.#apiKey } : {}),
       })
       await this.#syncKlippy()
     } catch (error) {
@@ -285,4 +283,32 @@ export function describeLink(link: Link): string {
 
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** Checks access to Moonraker even when Klipper is still starting or offline. */
+export async function probeMoonraker(url: string, signal: AbortSignal): Promise<KlippyState> {
+  try {
+    const response = await fetch(new URL('/server/info', url), {
+      redirect: 'error',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+    })
+    if (response.status === 401 || response.status === 403) {
+      await response.body?.cancel()
+      throw new MoonrakerError('Moonraker requires authentication. Topsail needs a trusted connection from the machine running it.')
+    }
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new MoonrakerError(`Moonraker returned HTTP ${response.status}. Check the printer address or supply the full Moonraker URL.`)
+    }
+    const info = await response.json() as { result?: { klippy_state?: KlippyState; moonraker_version?: string } } | null
+    const state = info?.result?.klippy_state
+    if (typeof info?.result?.moonraker_version !== 'string' ||
+        !state || !['ready', 'startup', 'shutdown', 'error', 'disconnected'].includes(state)) {
+      throw new MoonrakerError('The address did not return Moonraker server information.')
+    }
+    return state
+  } catch (error) {
+    if (error instanceof MoonrakerError) throw error
+    throw new MoonrakerError('Could not connect to Moonraker. Check the printer address or supply the full Moonraker URL.')
+  }
 }

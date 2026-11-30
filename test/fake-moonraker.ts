@@ -29,16 +29,16 @@ export class FakeMoonraker {
     extruder: { max_temp: 300 },
     heater_bed: { max_temp: 120 },
   }
-  apiKey: string | undefined
   readonly uploads: { filename: string; bytes: Buffer; print: string | null }[] = []
-  uploadOutcome: 'started' | 'queued' | 'stored' = 'started'
   #http = createServer(async (req, res) => {
-    if (req.method !== 'POST' || req.url !== '/server/files/upload') {
-      res.writeHead(404).end()
+    if (req.method === 'GET' && req.url === '/server/info') {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        result: { klippy_state: 'ready', moonraker_version: 'test' },
+      }))
       return
     }
-    if (this.apiKey && req.headers['x-api-key'] !== this.apiKey) {
-      res.writeHead(401).end()
+    if (req.method !== 'POST' || req.url !== '/server/files/upload') {
+      res.writeHead(404).end()
       return
     }
     const form = await new Response(Readable.toWeb(req) as ReadableStream, {
@@ -57,8 +57,8 @@ export class FakeMoonraker {
     this.uploads.push({ filename: file.name, bytes, print: form.get('print') as string | null })
     res.writeHead(201, { 'content-type': 'application/json' }).end(JSON.stringify({
       item: { path: file.name, root: 'gcodes', size: bytes.length },
-      print_started: this.uploadOutcome === 'started',
-      print_queued: this.uploadOutcome === 'queued',
+      print_started: form.get('print') === 'true',
+      print_queued: false,
     }))
   })
   #server = new WebSocketServer({ server: this.#http })
@@ -67,19 +67,11 @@ export class FakeMoonraker {
   constructor() {
     this.#server.on('connection', (socket) => {
       this.#sockets.add(socket)
-      let identified = this.apiKey === undefined
       socket.on('message', (data) => {
         const { id, method, params } = JSON.parse(String(data))
         this.calls.push({ method, params })
         const reply = (result: unknown) =>
           socket.send(JSON.stringify({ jsonrpc: '2.0', id, result }))
-        if (method === 'server.connection.identify') {
-          identified ||= params.api_key === this.apiKey
-          return identified
-            ? reply({ connection_id: 1 })
-            : socket.send(JSON.stringify({ jsonrpc: '2.0', id, error: { code: 401, message: 'Unauthorized' } }))
-        }
-        if (!identified) return
         switch (method) {
           case 'server.info':
             return reply({ klippy_state: 'ready' })
@@ -95,11 +87,6 @@ export class FakeMoonraker {
             })
           case 'printer.objects.subscribe':
             return reply({ eventtime: 1, status: this.objects })
-          case 'server.files.list':
-            return reply([
-              { path: 'old.gcode', modified: 1, size: 10 },
-              { path: 'benchy.gcode', modified: 2, size: 20 },
-            ])
           default:
             return reply('ok')
         }
