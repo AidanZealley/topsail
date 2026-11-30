@@ -9,13 +9,21 @@ import {
   type ServerContext,
 } from '@modelcontextprotocol/server'
 import { z } from 'zod'
-import type { Permission } from './config.ts'
+import type { Permission, Permissions } from './config.ts'
 
 const approvalSchema = z.object({
   approve: z.boolean().describe('Run this action'),
 })
 
 type Envelope = { [CLIENT_CAPABILITIES_META_KEY]?: ClientCapabilities }
+
+/** Raw G-code can perform any gated action, including through macros. */
+export function gcodePermission(permissions: Permissions): Permission {
+  const values = Object.values(permissions)
+  if (values.includes('deny')) return 'deny'
+  if (values.includes('ask')) return 'ask'
+  return 'allow'
+}
 
 /** What a gated tool does next: run, or return this result instead. */
 export type Decision =

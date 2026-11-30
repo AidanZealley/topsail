@@ -6,7 +6,7 @@ import type {
   ToolAnnotations,
 } from '@modelcontextprotocol/server'
 import { z } from 'zod'
-import { decide } from './approval.ts'
+import { decide, gcodePermission } from './approval.ts'
 import type { Permission, Permissions } from './config.ts'
 import type { Fleet, Printer } from './fleet.ts'
 import { describeLink, errorMessage } from './moonraker.ts'
@@ -299,13 +299,7 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
       annotations: DESTRUCTIVE,
       input: { script: z.string().min(1).describe('One or more lines of G-code.') },
       gate: {
-        permission: (permissions) => {
-          // Arbitrary scripts and macros can perform any gated action.
-          const values = Object.values(permissions)
-          if (values.includes('deny')) return 'deny'
-          if (values.includes('ask')) return 'ask'
-          return 'allow'
-        },
+        permission: gcodePermission,
         question: (p, { script }) => `Run this G-code on ${p.config.name}?\n\n${script}`,
       },
     },
