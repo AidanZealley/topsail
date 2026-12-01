@@ -27,12 +27,19 @@ export class FakeMoonraker {
   }
   files: { path: string; modified: number; size: number }[] = []
   metadata: Record<string, unknown> = {}
+  /** Pictures to serve, by URL path. */
+  pictures: Record<string, Buffer> = {}
   readonly uploads: { filename: string; bytes: Buffer; print: string | null }[] = []
   #http = createServer(async (req, res) => {
     if (req.method === 'GET' && req.url === '/server/info') {
       res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
         result: { klippy_state: 'ready', moonraker_version: 'test' },
       }))
+      return
+    }
+    const picture = this.pictures[req.url ?? '']
+    if (picture) {
+      res.writeHead(200, { 'content-type': 'image/png' }).end(picture)
       return
     }
     if (req.method !== 'POST' || req.url !== '/server/files/upload') {

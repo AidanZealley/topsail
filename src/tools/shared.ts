@@ -1,4 +1,4 @@
-import type { CallToolResult, McpServer, ToolAnnotations } from '@modelcontextprotocol/server'
+import type { CallToolResult, ImageContent, McpServer, ToolAnnotations } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import type { Fleet, Printer } from '../fleet.ts'
 import { errorMessage } from '../moonraker.ts'
@@ -78,6 +78,16 @@ export async function done(
 
 export function text(value: string, isError = false): CallToolResult {
   return { content: [{ type: 'text', text: value }], isError }
+}
+
+/** A picture for the person as well as the model, which a client may show them. */
+export function picture(bytes: Uint8Array, mimeType: string): ImageContent {
+  return {
+    type: 'image',
+    mimeType,
+    data: Buffer.from(bytes).toString('base64'),
+    annotations: { audience: ['user', 'assistant'] },
+  }
 }
 
 export function json(value: unknown): CallToolResult {
