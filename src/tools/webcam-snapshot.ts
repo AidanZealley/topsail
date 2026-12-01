@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import type { Fleet } from '../fleet.ts'
-import { READ, registerPrinterTool, text } from './shared.ts'
+import { READ, picture, registerPrinterTool, text } from './shared.ts'
 
 export function registerWebcamSnapshot(server: McpServer, fleet: Fleet): void {
   registerPrinterTool(
@@ -39,11 +39,10 @@ export function registerWebcamSnapshot(server: McpServer, fleet: Fleet): void {
       }
       return {
         content: [
-          {
-            type: 'image',
-            mimeType: response.headers.get('content-type') ?? 'image/jpeg',
-            data: Buffer.from(await response.arrayBuffer()).toString('base64'),
-          },
+          picture(
+            new Uint8Array(await response.arrayBuffer()),
+            response.headers.get('content-type') ?? 'image/jpeg',
+          ),
         ],
       }
     },

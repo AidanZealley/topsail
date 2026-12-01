@@ -131,6 +131,20 @@ export class Moonraker {
     }
   }
 
+  /** Reads a small file beside the G-code, such as a thumbnail, or undefined if there's none. */
+  async download(path: string): Promise<{ bytes: Uint8Array; type: string } | undefined> {
+    const response = await fetch(
+      new URL(`/server/files/gcodes/${path.split('/').map(encodeURIComponent).join('/')}`, this.url),
+      { redirect: 'error', signal: AbortSignal.timeout(10_000) },
+    )
+    const type = response.headers.get('content-type') ?? ''
+    if (!response.ok || !type.startsWith('image/')) {
+      await response.body?.cancel()
+      return undefined
+    }
+    return { bytes: new Uint8Array(await response.arrayBuffer()), type }
+  }
+
   #connect(): void {
     const url = new URL('/websocket', this.url)
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'

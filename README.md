@@ -34,7 +34,7 @@ Moonraker must allow requests from the machine running Topsail without credentia
 
 | Tool | Marked destructive |
 | --- | --- |
-| `list_printers`, `printer_status`, `list_files`, `list_macros`, `webcam_snapshot` | no, read only |
+| `list_printers`, `printer_status`, `list_files`, `preview_print`, `list_macros`, `webcam_snapshot` | no, read only |
 | `add_printer`, `upload_gcode` | no |
 | `pause_print`, `turn_off_heaters`, `emergency_stop` | no, so nothing delays them |
 | `start_print`, `resume_print`, `cancel_print` | yes |
@@ -53,7 +53,7 @@ Topsail never asks before an action. It marks each tool with MCP annotations, an
 
 `upload_gcode` takes the absolute path of a `.gcode` file on the machine running Topsail and stores it on the printer under a unique name. Pass the returned filename to `start_print`.
 
-`upload_gcode` and `list_files` return what the slicer recorded about a file: material, temperatures, height and time. Those come from the file, so they help catch mistakes, not attacks.
+`upload_gcode` and `list_files` return what the slicer recorded about a file: material, temperatures, height and time. `preview_print` adds the picture the slicer put in the file, if any. Those come from the file, so they help catch mistakes, not attacks.
 
 Topsail doesn't check what the G-code does. Klipper enforces its configured temperature and travel limits, but a print runs whatever is in the file, so only print files you trust. Topsail can upload any `.gcode` file its user can read.
 

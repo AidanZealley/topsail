@@ -11,6 +11,7 @@ import { registerResumePrint } from './resume-print.ts'
 import { registerCancelPrint } from './cancel-print.ts'
 import { registerStartPrint } from './start-print.ts'
 import { registerTurnOffHeaters } from './turn-off-heaters.ts'
+import { registerPreviewPrint } from './preview-print.ts'
 import { registerUploadGcode } from './upload-gcode.ts'
 import { registerSetTemperature } from './set-temperature.ts'
 import { registerListMacros } from './list-macros.ts'
@@ -28,6 +29,7 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
   registerPausePrint(server, fleet)
   registerResumePrint(server, fleet)
   registerCancelPrint(server, fleet)
+  registerPreviewPrint(server, fleet)
   registerStartPrint(server, fleet)
   registerUploadGcode(server, fleet)
   registerSetTemperature(server, fleet)

@@ -55,7 +55,7 @@ test('annotations mark what a client should ask about, and never what stops a pr
   const named = (hint: 'readOnlyHint' | 'destructiveHint') =>
     tools.filter(({ annotations }) => annotations?.[hint]).map(({ name }) => name).sort()
   expect(named('readOnlyHint')).toEqual([
-    'list_files', 'list_macros', 'list_printers', 'printer_status', 'webcam_snapshot',
+    'list_files', 'list_macros', 'list_printers', 'preview_print', 'printer_status', 'webcam_snapshot',
   ])
   expect(named('destructiveHint')).toEqual([
     'cancel_print', 'remove_printer', 'restart_klipper', 'resume_print', 'run_macro', 'set_temperature', 'start_print',
@@ -63,6 +63,32 @@ test('annotations mark what a client should ask about, and never what stops a pr
   // Unset, these would be taken as destructive.
   expect(tools.filter(({ name }) => ['emergency_stop', 'pause_print', 'turn_off_heaters'].includes(name))
     .map(({ annotations }) => annotations?.destructiveHint)).toEqual([false, false, false])
+  await client.close()
+})
+
+test('previews a file with its largest picture, for the person too', async () => {
+  moonraker.metadata = {
+    'sub dir/hook.gcode': {
+      filament_type: 'ABS',
+      thumbnails: [
+        { width: 48, height: 48, size: 3, relative_path: '.thumbs/hook-48x48.png' },
+        { width: 300, height: 300, size: 5, relative_path: '.thumbs/hook-300x300.png' },
+      ],
+    },
+  }
+  moonraker.pictures = { '/server/files/gcodes/sub%20dir/.thumbs/hook-300x300.png': Buffer.from('large') }
+  const client = await connect()
+  const preview = await client.callTool({ name: 'preview_print', arguments: { filename: 'sub dir/hook.gcode' } })
+  expect(preview.content).toEqual([
+    { type: 'text', text: 'sub dir/hook.gcode: ABS' },
+    {
+      type: 'image', mimeType: 'image/png', data: Buffer.from('large').toString('base64'),
+      annotations: { audience: ['user', 'assistant'] },
+    },
+  ])
+  const plain = await client.callTool({ name: 'preview_print', arguments: { filename: 'plain.gcode' } })
+  expect(plain.content).toHaveLength(1)
+  expect(textOf(plain)).toContain('no picture')
   await client.close()
 })
 
