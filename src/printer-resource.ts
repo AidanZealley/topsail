@@ -49,28 +49,35 @@ export function registerPrinterResource(
     }),
   )
 
-  const subscribed = new Set<string>()
+  // What each URI last told of. Moonraker reports fields the status leaves
+  // out, so a change that doesn't alter the status isn't news. On a 2025
+  // connection an entry is a subscription: subscribing starts it with
+  // nothing told, and unsubscribing drops it with what it told.
+  const told = new Map<string, string | undefined>()
   if (era === 'legacy') {
     server.server.setRequestHandler('resources/subscribe', ({ params }) => {
-      subscribed.add(params.uri)
+      told.set(params.uri, undefined)
       return {}
     })
     server.server.setRequestHandler('resources/unsubscribe', ({ params }) => {
-      subscribed.delete(params.uri)
+      told.delete(params.uri)
       return {}
     })
   }
-
-  // What each URI last told of. Moonraker reports fields the status leaves
-  // out, so a change that doesn't alter the status isn't news.
-  const told = new Map<string, string>()
   const onChange = (event: Event) => {
-    const { printer } = event as PrinterChange
+    const { printer, removed } = event as PrinterChange
     const uri = statusUri(printer.name)
-    if (era === 'legacy' && !subscribed.has(uri)) return
-    const text = JSON.stringify(status(printer))
-    if (told.get(uri) === text) return
-    told.set(uri, text)
+    if (era === 'legacy' && !told.has(uri)) return
+    if (removed) {
+      // News once: its next read fails. A printer added under its name is
+      // news again, as nothing is told of now.
+      if (era === 'legacy') told.set(uri, undefined)
+      else told.delete(uri)
+    } else {
+      const text = JSON.stringify(status(printer))
+      if (told.get(uri) === text) return
+      told.set(uri, text)
+    }
     server.server.sendResourceUpdated({ uri }).catch(() => {})
   }
   fleet.addEventListener('change', onChange)

@@ -66,6 +66,10 @@ export class Moonraker extends EventTarget {
   #retries = 0
   #retryTimer: NodeJS.Timeout | undefined
   #closed = false
+  /** Syncs asked for so far; a pass publishes only if none came after it began. */
+  #syncsRequested = 0
+  /** The one sync loop under way, if any. */
+  #syncing: Promise<void> | undefined
 
   constructor(options: { url: string; clientVersion: string }) {
     super()
@@ -182,6 +186,8 @@ export class Moonraker extends EventTarget {
         pending.reject(new MoonrakerError('Moonraker disconnected.'))
       }
       this.#pending.clear()
+      // Supersedes any sync under way: it read the closed socket's Klipper.
+      this.#syncsRequested++
       this.#update({
         objects: {},
         ...(this.#link.type !== 'offline' && {
@@ -203,22 +209,55 @@ export class Moonraker extends EventTarget {
         type: 'other',
         url: 'https://github.com/AidanZealley/topsail',
       })
-      await this.#syncKlippy()
+      await this.#requestSync()
     } catch (error) {
       this.#update({ link: { type: 'offline', error: errorMessage(error) } })
       socket.close()
     }
   }
 
+  /**
+   * Asks for Klippy's state to be read again. One loop reads it, the only
+   * writer of Klipper state: requests made while it reads coalesce into one
+   * more pass, and a pass a newer request superseded publishes nothing.
+   * Resolves once a current pass has published; rejects if it failed.
+   */
+  #requestSync(): Promise<void> {
+    this.#syncsRequested++
+    this.#syncing ??= this.#runSyncs()
+    return this.#syncing
+  }
+
+  async #runSyncs(): Promise<void> {
+    try {
+      for (;;) {
+        const request = this.#syncsRequested
+        let state: { link: Link; objects: PrinterObjects }
+        try {
+          state = await this.#readKlippy()
+        } catch (error) {
+          if (request === this.#syncsRequested) throw error
+          continue
+        }
+        if (request === this.#syncsRequested) {
+          this.#update(state)
+          return
+        }
+      }
+    } finally {
+      // In the same turn as the last check, so no request falls between.
+      this.#syncing = undefined
+    }
+  }
+
   /** Reads Klippy's state and, once it's ready, subscribes to its objects. */
-  async #syncKlippy(): Promise<void> {
+  async #readKlippy(): Promise<{ link: Link; objects: PrinterObjects }> {
     const info = await this.call<{ klippy_state: KlippyState }>('server.info')
     if (info.klippy_state !== 'ready') {
-      this.#update({ objects: {} })
-      this.#update({
+      return {
+        objects: {},
         link: { type: 'online', klippy: info.klippy_state, message: await this.#klippyMessage() },
-      })
-      return
+      }
     }
     // Heaters vary by printer (extruder1, a chamber heater), so ask which exist first.
     const heaters = await this.call<{
@@ -238,7 +277,7 @@ export class Moonraker extends EventTarget {
         },
       },
     )
-    this.#update({ objects: status, link: { type: 'online', klippy: 'ready' } })
+    return { objects: status, link: { type: 'online', klippy: 'ready' } }
   }
 
   async #klippyMessage(): Promise<string | undefined> {
@@ -273,12 +312,11 @@ export class Moonraker extends EventTarget {
         this.#update({ objects })
         return
       }
+      // Klippy's state is read again by the one sync loop, never set here.
       case 'notify_klippy_disconnected':
-        this.#update({ objects: {}, link: { type: 'online', klippy: 'disconnected' } })
-        return
       case 'notify_klippy_ready':
       case 'notify_klippy_shutdown':
-        this.#syncKlippy().catch(() => {})
+        this.#requestSync().catch(() => {})
         return
     }
   }

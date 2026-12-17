@@ -173,6 +173,43 @@ test.each(['legacy', 'auto'] as const)('status is a resource that tells subscrib
   await client.close()
 })
 
+test.each(['legacy', 'auto'] as const)(
+  'removing an offline printer is news once, and one added under its name is news again (%s)',
+  async (mode) => {
+    const client = await connect(mode)
+    const uri = 'topsail://printers/voron/status'
+    let updates = 0
+    client.setNotificationHandler('notifications/resources/updated', () => {
+      updates++
+    })
+    if (mode === 'legacy') {
+      await client.subscribeResource({ uri })
+    } else {
+      await client.listen({ resourceSubscriptions: [uri] })
+    }
+    const read = async () => {
+      const [contents] = (await client.readResource({ uri })).contents
+      return JSON.parse(contents && 'text' in contents ? contents.text : '')
+    }
+
+    await moonraker.close()
+    await vi.waitFor(async () => expect((await read()).connection).toMatch(/offline/))
+    const told = updates
+
+    fleet.store.remove(fleet.get('voron').id)
+    fleet.refresh()
+    await vi.waitFor(() => expect(updates).toBe(told + 1))
+    await expect(read()).rejects.toThrow()
+
+    moonraker = await FakeMoonraker.start()
+    fleet.store.add('voron', moonraker.url)
+    fleet.refresh()
+    await vi.waitFor(async () => expect((await read()).connection).toBe('ready'))
+    expect(updates).toBeGreaterThan(told + 1)
+    await client.close()
+  },
+)
+
 test('status follows live updates and heater commands target configured heaters', async () => {
   const client = await connect()
   moonraker.update({

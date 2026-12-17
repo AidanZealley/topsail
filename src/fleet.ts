@@ -9,22 +9,31 @@ export type Printer = {
 
 export class UnknownPrinterError extends Error {}
 
-/** A printer's live state changed: what `Fleet` dispatches as `change`. */
+/**
+ * A printer's live state changed, or it was removed: what `Fleet`
+ * dispatches as `change`.
+ */
 export class PrinterChange extends Event {
   readonly printer: Printer
+  readonly removed: boolean
 
-  constructor(printer: Printer) {
+  constructor(printer: Printer, removed = false) {
     super('change')
     this.printer = printer
+    this.removed = removed
   }
 }
 
+/** A configured printer, and what stops Fleet hearing its changes. */
+type Active = { printer: Printer; listening: AbortController }
+
 /**
  * The configured printers: owns their Moonraker connections for the process
- * lifetime, and dispatches a `PrinterChange` whenever one's state changes.
+ * lifetime, and which printers there are. It dispatches a `PrinterChange`
+ * whenever one's state changes, and once when one is removed.
  */
 export class Fleet extends EventTarget {
-  #active: Map<string, Printer> | undefined = new Map()
+  #active: Map<string, Active> | undefined = new Map()
   readonly store: PrinterStore
   readonly #clientVersion: string
 
@@ -42,21 +51,26 @@ export class Fleet extends EventTarget {
     const active = this.#active
     if (!active) throw new Error('Topsail has shut down.')
     const saved = new Map(this.store.list().map((printer) => [printer.name, printer]))
-    for (const [name, printer] of active) {
+    for (const [name, { printer, listening }] of active) {
       if (saved.get(name)?.id !== printer.id) {
+        listening.abort()
         printer.moonraker.close()
         active.delete(name)
+        this.dispatchEvent(new PrinterChange(printer, true))
       }
     }
     for (const { id, name, url } of saved.values()) {
       if (active.has(name)) continue
       const moonraker = new Moonraker({ url, clientVersion: this.#clientVersion })
       const printer = { id, name, moonraker }
-      moonraker.addEventListener('change', () => this.dispatchEvent(new PrinterChange(printer)))
+      const listening = new AbortController()
+      moonraker.addEventListener('change', () => this.dispatchEvent(new PrinterChange(printer)), {
+        signal: listening.signal,
+      })
       moonraker.start()
-      active.set(name, printer)
+      active.set(name, { printer, listening })
     }
-    return active
+    return new Map([...active].map(([name, { printer }]) => [name, printer]))
   }
 
   start(): void {
@@ -67,8 +81,9 @@ export class Fleet extends EventTarget {
     const active = this.#active
     this.#active = undefined
     if (!active) return
-    for (const { moonraker } of active.values()) {
-      moonraker.close()
+    for (const { printer, listening } of active.values()) {
+      listening.abort()
+      printer.moonraker.close()
     }
   }
 
