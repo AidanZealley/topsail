@@ -29,6 +29,8 @@ export class FakeMoonraker {
   metadata: Record<string, unknown> = {}
   /** Pictures to serve, by URL path. */
   pictures: Record<string, Buffer> = {}
+  /** Methods it never answers, so their calls time out. */
+  readonly silent = new Set<string>()
   readonly uploads: { filename: string; bytes: Buffer; print: string | null }[] = []
   #http = createServer(async (req, res) => {
     if (req.method === 'GET' && req.url === '/server/info') {
@@ -71,6 +73,7 @@ export class FakeMoonraker {
       socket.on('message', (data) => {
         const { id, method, params } = JSON.parse(String(data))
         this.calls.push({ method, params })
+        if (this.silent.has(method)) return
         const reply = (result: unknown) =>
           socket.send(JSON.stringify({ jsonrpc: '2.0', id, result }))
         switch (method) {
@@ -115,6 +118,12 @@ export class FakeMoonraker {
   /** Pushes a status change, as Klipper does while printing. */
   update(changes: Record<string, Record<string, unknown>>): void {
     const message = JSON.stringify({ jsonrpc: '2.0', method: 'notify_status_update', params: [changes, 2] })
+    for (const socket of this.#sockets) socket.send(message)
+  }
+
+  /** Tells of a change in Klippy's state, as Moonraker does. */
+  klippy(event: 'ready' | 'disconnected' | 'shutdown'): void {
+    const message = JSON.stringify({ jsonrpc: '2.0', method: `notify_klippy_${event}` })
     for (const socket of this.#sockets) socket.send(message)
   }
 

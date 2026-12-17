@@ -17,7 +17,8 @@ export function registerPrinterStatus(server: McpServer, fleet: Fleet): void {
   )
 }
 
-function status(printer: Printer) {
+/** One printer's live status: what `printer_status` returns and its resource holds. */
+export function status(printer: Printer) {
   const { link, objects } = printer.moonraker
   const name = printer.name
   if (link.type !== 'online' || link.klippy !== 'ready') {

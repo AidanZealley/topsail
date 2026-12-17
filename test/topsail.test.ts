@@ -30,11 +30,11 @@ async function startTopsail() {
   await vi.waitFor(() => expect(fleet.get('voron').moonraker.link).toEqual({ type: 'online', klippy: 'ready' }))
 }
 
-async function connect() {
-  const client = new Client({ name: 'test', version: '1' }, { versionNegotiation: { mode: 'auto' } })
+async function connect(mode: 'auto' | 'legacy' = 'auto') {
+  const client = new Client({ name: 'test', version: '1' }, { versionNegotiation: { mode } })
   const requests = new PassThrough()
   const responses = new PassThrough()
-  server = serveStdio(() => createServer(fleet), {
+  server = serveStdio(({ era }) => createServer(fleet, era), {
     transport: new StdioServerTransport(requests, responses),
   })
   await client.connect(new StdioServerTransport(responses, requests))
@@ -149,6 +149,87 @@ test('macro invocation refuses private, unknown and malformed calls', async () =
   }
   expect(moonraker.called('printer.gcode.script')).toBe(false)
   await client.close()
+})
+
+test.each(['legacy', 'auto'] as const)('status is a resource that tells subscribers of each change (%s)', async (mode) => {
+  const client = await connect(mode)
+  const uri = 'topsail://printers/voron/status'
+  expect((await client.listResources()).resources.map((resource) => resource.uri)).toEqual([uri])
+  const updated: string[] = []
+  client.setNotificationHandler('notifications/resources/updated', ({ params }) => {
+    updated.push(params.uri)
+  })
+  if (mode === 'legacy') {
+    await client.subscribeResource({ uri })
+  } else {
+    await client.listen({ resourceSubscriptions: [uri] })
+  }
+  moonraker.update({ print_stats: { state: 'error' } })
+  await vi.waitFor(() => expect(updated).toContain(uri))
+  const [contents] = (await client.readResource({ uri })).contents
+  expect(JSON.parse(contents && 'text' in contents ? contents.text : '')).toMatchObject({
+    printer: 'voron', state: 'error',
+  })
+  await client.close()
+})
+
+test.each(['legacy', 'auto'] as const)(
+  'removing an offline printer is news once, and one added under its name is news again (%s)',
+  async (mode) => {
+    const client = await connect(mode)
+    const uri = 'topsail://printers/voron/status'
+    let updates = 0
+    client.setNotificationHandler('notifications/resources/updated', () => {
+      updates++
+    })
+    if (mode === 'legacy') {
+      await client.subscribeResource({ uri })
+    } else {
+      await client.listen({ resourceSubscriptions: [uri] })
+    }
+    const read = async () => {
+      const [contents] = (await client.readResource({ uri })).contents
+      return JSON.parse(contents && 'text' in contents ? contents.text : '')
+    }
+
+    await moonraker.close()
+    await vi.waitFor(async () => expect((await read()).connection).toMatch(/offline/))
+    const told = updates
+
+    fleet.store.remove(fleet.get('voron').id)
+    fleet.refresh()
+    await vi.waitFor(() => expect(updates).toBe(told + 1))
+    await expect(read()).rejects.toThrow()
+
+    moonraker = await FakeMoonraker.start()
+    fleet.store.add('voron', moonraker.url)
+    fleet.refresh()
+    await vi.waitFor(async () => expect((await read()).connection).toBe('ready'))
+    expect(updates).toBeGreaterThan(told + 1)
+    await client.close()
+  },
+)
+
+test('a Klippy read that times out takes the printer offline until it reconnects', async ({ onTestFinished }) => {
+  const printer = fleet.get('voron').moonraker
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  onTestFinished(() => void vi.useRealTimers())
+  const asked = moonraker.calls.filter((call) => call.method === 'server.info').length
+  moonraker.silent.add('server.info')
+  moonraker.klippy('disconnected')
+  await vi.waitFor(() =>
+    expect(moonraker.calls.filter((call) => call.method === 'server.info')).toHaveLength(asked + 1),
+  )
+
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(printer.link).toEqual({ type: 'offline', error: 'server.info timed out.' })
+  expect(printer.objects).toEqual({})
+
+  moonraker.silent.delete('server.info')
+  await vi.waitFor(() => {
+    vi.advanceTimersByTime(1_000)
+    expect(printer.link).toEqual({ type: 'online', klippy: 'ready' })
+  })
 })
 
 test('status follows live updates and heater commands target configured heaters', async () => {
