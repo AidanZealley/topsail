@@ -209,23 +209,24 @@ export class Moonraker extends EventTarget {
         type: 'other',
         url: 'https://github.com/AidanZealley/topsail',
       })
-      await this.#requestSync()
     } catch (error) {
       this.#update({ link: { type: 'offline', error: errorMessage(error) } })
       socket.close()
+      return
     }
+    this.#requestSync()
   }
 
   /**
    * Asks for Klippy's state to be read again. One loop reads it, the only
    * writer of Klipper state: requests made while it reads coalesce into one
    * more pass, and a pass a newer request superseded publishes nothing.
-   * Resolves once a current pass has published; rejects if it failed.
+   * The loop owns failure too: a current pass that fails takes the printer
+   * offline and closes the socket, so it reconnects and reads afresh.
    */
-  #requestSync(): Promise<void> {
+  #requestSync(): void {
     this.#syncsRequested++
     this.#syncing ??= this.#runSyncs()
-    return this.#syncing
   }
 
   async #runSyncs(): Promise<void> {
@@ -236,7 +237,12 @@ export class Moonraker extends EventTarget {
         try {
           state = await this.#readKlippy()
         } catch (error) {
-          if (request === this.#syncsRequested) throw error
+          if (request === this.#syncsRequested) {
+            // Never left ready with stale objects; closing reconnects.
+            this.#update({ objects: {}, link: { type: 'offline', error: errorMessage(error) } })
+            this.#socket?.close()
+            return
+          }
           continue
         }
         if (request === this.#syncsRequested) {
@@ -316,7 +322,7 @@ export class Moonraker extends EventTarget {
       case 'notify_klippy_disconnected':
       case 'notify_klippy_ready':
       case 'notify_klippy_shutdown':
-        this.#requestSync().catch(() => {})
+        this.#requestSync()
         return
     }
   }

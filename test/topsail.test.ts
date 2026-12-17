@@ -210,6 +210,28 @@ test.each(['legacy', 'auto'] as const)(
   },
 )
 
+test('a Klippy read that times out takes the printer offline until it reconnects', async ({ onTestFinished }) => {
+  const printer = fleet.get('voron').moonraker
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  onTestFinished(() => void vi.useRealTimers())
+  const asked = moonraker.calls.filter((call) => call.method === 'server.info').length
+  moonraker.silent.add('server.info')
+  moonraker.klippy('disconnected')
+  await vi.waitFor(() =>
+    expect(moonraker.calls.filter((call) => call.method === 'server.info')).toHaveLength(asked + 1),
+  )
+
+  await vi.advanceTimersByTimeAsync(30_000)
+  expect(printer.link).toEqual({ type: 'offline', error: 'server.info timed out.' })
+  expect(printer.objects).toEqual({})
+
+  moonraker.silent.delete('server.info')
+  await vi.waitFor(() => {
+    vi.advanceTimersByTime(1_000)
+    expect(printer.link).toEqual({ type: 'online', klippy: 'ready' })
+  })
+})
+
 test('status follows live updates and heater commands target configured heaters', async () => {
   const client = await connect()
   moonraker.update({
