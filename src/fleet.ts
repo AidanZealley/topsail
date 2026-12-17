@@ -9,13 +9,27 @@ export type Printer = {
 
 export class UnknownPrinterError extends Error {}
 
-/** The configured printers: owns their Moonraker connections for the process lifetime. */
-export class Fleet {
+/** A printer's live state changed: what `Fleet` dispatches as `change`. */
+export class PrinterChange extends Event {
+  readonly printer: Printer
+
+  constructor(printer: Printer) {
+    super('change')
+    this.printer = printer
+  }
+}
+
+/**
+ * The configured printers: owns their Moonraker connections for the process
+ * lifetime, and dispatches a `PrinterChange` whenever one's state changes.
+ */
+export class Fleet extends EventTarget {
   #active: Map<string, Printer> | undefined = new Map()
   readonly store: PrinterStore
   readonly #clientVersion: string
 
   constructor(store: PrinterStore, clientVersion: string) {
+    super()
     this.store = store
     this.#clientVersion = clientVersion
   }
@@ -37,8 +51,10 @@ export class Fleet {
     for (const { id, name, url } of saved.values()) {
       if (active.has(name)) continue
       const moonraker = new Moonraker({ url, clientVersion: this.#clientVersion })
+      const printer = { id, name, moonraker }
+      moonraker.addEventListener('change', () => this.dispatchEvent(new PrinterChange(printer)))
       moonraker.start()
-      active.set(name, { id, name, moonraker })
+      active.set(name, printer)
     }
     return active
   }

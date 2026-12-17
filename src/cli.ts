@@ -27,7 +27,7 @@ try {
   fleet.start()
   process.stdin.once('end', () => fleet.close())
   // stdout carries the protocol; logs go to stderr.
-  serveStdio(() => createServer(fleet))
+  serveStdio(({ era }) => createServer(fleet, era))
 } catch (error) {
   console.error(error)
   process.exit(1)

@@ -3,6 +3,8 @@
  *
  * It keeps a websocket open, subscribes to Klipper's printer objects and
  * merges every status update, so tools read current state without polling.
+ * Every change to that state goes through `#update`, which dispatches a
+ * `change` event, so subscribers hear of it as it happens.
  */
 
 export type KlippyState =
@@ -52,10 +54,9 @@ type RpcMessage = {
   params?: unknown[]
 }
 
-export class Moonraker {
-  link: Link = { type: 'connecting' }
-  /** Current Klipper object state; empty unless Klipper is ready. */
-  objects: PrinterObjects = {}
+export class Moonraker extends EventTarget {
+  #link: Link = { type: 'connecting' }
+  #objects: PrinterObjects = {}
 
   readonly url: string
   readonly #clientVersion: string
@@ -67,8 +68,25 @@ export class Moonraker {
   #closed = false
 
   constructor(options: { url: string; clientVersion: string }) {
+    super()
     this.url = options.url
     this.#clientVersion = options.clientVersion
+  }
+
+  get link(): Link {
+    return this.#link
+  }
+
+  /** Current Klipper object state; empty unless Klipper is ready. */
+  get objects(): Readonly<PrinterObjects> {
+    return this.#objects
+  }
+
+  /** The one way the live state changes. */
+  #update(change: { link?: Link; objects?: PrinterObjects }): void {
+    this.#link = change.link ?? this.#link
+    this.#objects = change.objects ?? this.#objects
+    this.dispatchEvent(new Event('change'))
   }
 
   start(): void {
@@ -150,7 +168,7 @@ export class Moonraker {
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
     const socket = new WebSocket(url)
     this.#socket = socket
-    this.link = { type: 'connecting' }
+    this.#update({ link: { type: 'connecting' } })
 
     socket.onopen = () => {
       this.#retries = 0
@@ -164,10 +182,12 @@ export class Moonraker {
         pending.reject(new MoonrakerError('Moonraker disconnected.'))
       }
       this.#pending.clear()
-      this.objects = {}
-      if (this.link.type !== 'offline') {
-        this.link = { type: 'offline', error: "Can't reach Moonraker." }
-      }
+      this.#update({
+        objects: {},
+        ...(this.#link.type !== 'offline' && {
+          link: { type: 'offline', error: "Can't reach Moonraker." },
+        }),
+      })
       if (!this.#closed) {
         const delay = Math.min(1000 * 2 ** this.#retries++, MAX_RETRY_MS)
         this.#retryTimer = setTimeout(() => this.#connect(), delay)
@@ -185,7 +205,7 @@ export class Moonraker {
       })
       await this.#syncKlippy()
     } catch (error) {
-      this.link = { type: 'offline', error: errorMessage(error) }
+      this.#update({ link: { type: 'offline', error: errorMessage(error) } })
       socket.close()
     }
   }
@@ -194,12 +214,10 @@ export class Moonraker {
   async #syncKlippy(): Promise<void> {
     const info = await this.call<{ klippy_state: KlippyState }>('server.info')
     if (info.klippy_state !== 'ready') {
-      this.objects = {}
-      this.link = {
-        type: 'online',
-        klippy: info.klippy_state,
-        message: await this.#klippyMessage(),
-      }
+      this.#update({ objects: {} })
+      this.#update({
+        link: { type: 'online', klippy: info.klippy_state, message: await this.#klippyMessage() },
+      })
       return
     }
     // Heaters vary by printer (extruder1, a chamber heater), so ask which exist first.
@@ -220,8 +238,7 @@ export class Moonraker {
         },
       },
     )
-    this.objects = status
-    this.link = { type: 'online', klippy: 'ready' }
+    this.#update({ objects: status, link: { type: 'online', klippy: 'ready' } })
   }
 
   async #klippyMessage(): Promise<string | undefined> {
@@ -249,14 +266,15 @@ export class Moonraker {
     switch (message.method) {
       case 'notify_status_update': {
         const changes = (message.params?.[0] ?? {}) as PrinterObjects
+        const objects = { ...this.#objects }
         for (const [name, fields] of Object.entries(changes)) {
-          this.objects[name] = { ...this.objects[name], ...fields }
+          objects[name] = { ...objects[name], ...fields }
         }
+        this.#update({ objects })
         return
       }
       case 'notify_klippy_disconnected':
-        this.objects = {}
-        this.link = { type: 'online', klippy: 'disconnected' }
+        this.#update({ objects: {}, link: { type: 'online', klippy: 'disconnected' } })
         return
       case 'notify_klippy_ready':
       case 'notify_klippy_shutdown':

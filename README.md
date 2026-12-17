@@ -43,6 +43,10 @@ Moonraker must allow requests from the machine running Topsail without credentia
 
 Tools that act on a printer take its ID in `printer`. You can omit it when only one printer is configured, except in `remove_printer`.
 
+## Resources
+
+Each printer's status is the resource `topsail://printers/<id>/status`, the same JSON as `printer_status`. Clients can subscribe to it and hear of each change as Moonraker reports it, instead of polling.
+
 ## Approval
 
 Topsail never asks before an action. It marks each tool with MCP annotations, and your client decides what needs your approval. **A client that runs everything without asking can start a print or heat a printer unattended.** Check its settings before you connect a printer.

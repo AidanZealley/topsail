@@ -30,11 +30,11 @@ async function startTopsail() {
   await vi.waitFor(() => expect(fleet.get('voron').moonraker.link).toEqual({ type: 'online', klippy: 'ready' }))
 }
 
-async function connect() {
-  const client = new Client({ name: 'test', version: '1' }, { versionNegotiation: { mode: 'auto' } })
+async function connect(mode: 'auto' | 'legacy' = 'auto') {
+  const client = new Client({ name: 'test', version: '1' }, { versionNegotiation: { mode } })
   const requests = new PassThrough()
   const responses = new PassThrough()
-  server = serveStdio(() => createServer(fleet), {
+  server = serveStdio(({ era }) => createServer(fleet, era), {
     transport: new StdioServerTransport(requests, responses),
   })
   await client.connect(new StdioServerTransport(responses, requests))
@@ -148,6 +148,28 @@ test('macro invocation refuses private, unknown and malformed calls', async () =
     expect((await client.callTool({ name: 'run_macro', arguments: args })).isError).toBe(true)
   }
   expect(moonraker.called('printer.gcode.script')).toBe(false)
+  await client.close()
+})
+
+test.each(['legacy', 'auto'] as const)('status is a resource that tells subscribers of each change (%s)', async (mode) => {
+  const client = await connect(mode)
+  const uri = 'topsail://printers/voron/status'
+  expect((await client.listResources()).resources.map((resource) => resource.uri)).toEqual([uri])
+  const updated: string[] = []
+  client.setNotificationHandler('notifications/resources/updated', ({ params }) => {
+    updated.push(params.uri)
+  })
+  if (mode === 'legacy') {
+    await client.subscribeResource({ uri })
+  } else {
+    await client.listen({ resourceSubscriptions: [uri] })
+  }
+  moonraker.update({ print_stats: { state: 'error' } })
+  await vi.waitFor(() => expect(updated).toContain(uri))
+  const [contents] = (await client.readResource({ uri })).contents
+  expect(JSON.parse(contents && 'text' in contents ? contents.text : '')).toMatchObject({
+    printer: 'voron', state: 'error',
+  })
   await client.close()
 })
 
