@@ -34,14 +34,20 @@ Moonraker must allow requests from the machine running Topsail without credentia
 
 | Tool | Marked destructive |
 | --- | --- |
-| `list_printers`, `printer_status`, `list_files`, `preview_print`, `list_macros`, `webcam_snapshot` | no, read only |
+| `list_printers`, `printer_status`, `recent_activity`, `print_history`, `list_files`, `preview_print`, `list_objects`, `list_macros`, `webcam_snapshot` | no, read only |
 | `add_printer`, `upload_gcode` | no |
 | `pause_print`, `turn_off_heaters`, `emergency_stop` | no, so nothing delays them |
-| `start_print`, `resume_print`, `cancel_print` | yes |
+| `start_print`, `resume_print`, `cancel_print`, `cancel_object` | yes |
 | `set_temperature`, `run_macro`, `restart_klipper` | yes |
 | `remove_printer` | yes. It doesn't stop an active print. |
 
 Tools that act on a printer take its ID in `printer`. You can omit it when only one printer is configured, except in `remove_printer`.
+
+`printer_status` reports every temperature sensor, fan and filament sensor in Klipper's config. A chamber thermistor shows up once it has a `[temperature_sensor chamber]` section there. Layers appear only if the slicer reports them. The time left assumes the rest of the file prints as fast as what's done, so it's rough early on.
+
+`recent_activity` returns Klipper's console and up to 20 minutes of temperatures, to work out what went wrong.
+
+`cancel_object` drops one object and carries on with the rest. It needs `[exclude_object]` in Klipper's config and a file sliced with labelled objects.
 
 ## Resources
 

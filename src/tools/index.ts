@@ -5,6 +5,10 @@ import { registerRemovePrinter } from './remove-printer.ts'
 import { registerListPrinters } from './list-printers.ts'
 import { registerPrinterStatus } from './printer-status.ts'
 import { registerListFiles } from './list-files.ts'
+import { registerPrintHistory } from './print-history.ts'
+import { registerRecentActivity } from './recent-activity.ts'
+import { registerListObjects } from './list-objects.ts'
+import { registerCancelObject } from './cancel-object.ts'
 import { registerWebcamSnapshot } from './webcam-snapshot.ts'
 import { registerPausePrint } from './pause-print.ts'
 import { registerResumePrint } from './resume-print.ts'
@@ -25,10 +29,14 @@ export function registerTools(server: McpServer, fleet: Fleet): void {
   registerListPrinters(server, fleet)
   registerPrinterStatus(server, fleet)
   registerListFiles(server, fleet)
+  registerPrintHistory(server, fleet)
+  registerRecentActivity(server, fleet)
   registerWebcamSnapshot(server, fleet)
   registerPausePrint(server, fleet)
   registerResumePrint(server, fleet)
   registerCancelPrint(server, fleet)
+  registerListObjects(server, fleet)
+  registerCancelObject(server, fleet)
   registerPreviewPrint(server, fleet)
   registerStartPrint(server, fleet)
   registerUploadGcode(server, fleet)

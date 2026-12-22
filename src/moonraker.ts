@@ -28,10 +28,13 @@ const SUBSCRIBED_OBJECTS = {
   display_status: null,
   idle_timeout: ['state'],
   toolhead: ['position', 'homed_axes'],
-  heaters: ['available_heaters'],
+  heaters: ['available_heaters', 'available_sensors'],
+  exclude_object: null,
 }
 
-const HEATER_FIELDS = ['temperature', 'target']
+/** Klipper object names, which vary by printer. A temperature_fan is also a sensor. */
+export const FAN = /^(fan$|(heater_fan|controller_fan|fan_generic|temperature_fan) )/
+export const FILAMENT_SENSOR = /^filament_(switch|motion)_sensor /
 
 export type PrinterObjects = Record<string, Record<string, unknown>>
 
@@ -265,21 +268,27 @@ export class Moonraker extends EventTarget {
         link: { type: 'online', klippy: info.klippy_state, message: await this.#klippyMessage() },
       }
     }
-    // Heaters vary by printer (extruder1, a chamber heater), so ask which exist first.
-    const heaters = await this.call<{
-      status: { heaters?: { available_heaters?: string[] } }
-    }>('printer.objects.query', { objects: { heaters: ['available_heaters'] } })
+    // Sensors and fans vary by printer (a chamber sensor, extruder1), so ask which exist first.
+    const [sensors, loaded] = await Promise.all([
+      this.call<{ status: { heaters?: { available_sensors?: string[] } } }>(
+        'printer.objects.query',
+        { objects: { heaters: ['available_sensors'] } },
+      ),
+      this.call<{ objects: string[] }>('printer.objects.list'),
+    ])
+    const found = [
+      // Klipper counts heaters among its sensors.
+      ...(sensors.status.heaters?.available_sensors ?? []),
+      ...loaded.objects.filter((name) => FAN.test(name) || FILAMENT_SENSOR.test(name)),
+    ]
     const { status } = await this.call<{ status: PrinterObjects }>(
       'printer.objects.subscribe',
       {
         objects: {
           ...SUBSCRIBED_OBJECTS,
-          ...Object.fromEntries(
-            (heaters.status.heaters?.available_heaters ?? []).map((name) => [
-              name,
-              HEATER_FIELDS,
-            ]),
-          ),
+          // Every field: Klipper answers null for one asked for by name that
+          // an object lacks, such as a plain sensor's target.
+          ...Object.fromEntries(found.map((name) => [name, null])),
         },
       },
     )
