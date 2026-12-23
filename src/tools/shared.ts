@@ -62,8 +62,19 @@ export function registerPrinterTool<Shape extends z.ZodRawShape>(
 }
 
 export function heaterNames(printer: Printer): string[] {
-  const heaters = printer.moonraker.objects.heaters?.available_heaters
-  return Array.isArray(heaters) ? heaters : []
+  return names(printer.moonraker.objects.heaters?.available_heaters)
+}
+
+/** Everything with a temperature, heaters included. */
+export function sensorNames(printer: Printer): string[] {
+  return names(printer.moonraker.objects.heaters?.available_sensors)
+}
+
+const names = (value: unknown): string[] => (Array.isArray(value) ? value : [])
+
+/** Whether a print is under way, paused or not. */
+export function isPrinting(printer: Printer): boolean {
+  return ['printing', 'paused'].includes(String(printer.moonraker.objects.print_stats?.state))
 }
 
 export async function done(

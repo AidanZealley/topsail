@@ -14,8 +14,17 @@ export class FakeMoonraker {
     extruder: { temperature: 24.5, target: 0 },
     heater_bed: { temperature: 23.1, target: 0 },
     toolhead: { position: [0, 0, 0, 0], homed_axes: '' },
-    heaters: { available_heaters: ['extruder', 'heater_bed', 'heater_generic chamber'] },
+    heaters: {
+      available_heaters: ['extruder', 'heater_bed', 'heater_generic chamber'],
+      available_sensors: [
+        'extruder', 'heater_bed', 'heater_generic chamber', 'temperature_sensor enclosure', 'temperature_fan exhaust',
+      ],
+    },
     'heater_generic chamber': { temperature: 22, target: 0 },
+    'temperature_sensor enclosure': { temperature: 31.26, measured_min_temp: 20, measured_max_temp: 40 },
+    'temperature_fan exhaust': { temperature: 30, target: 45, speed: 0.5, rpm: null },
+    'heater_fan hotend': { speed: 1, rpm: 4999.6 },
+    'filament_switch_sensor runout': { enabled: true, filament_detected: false },
   }
   settings: Record<string, Record<string, unknown>> = {
     'gcode_macro print_start': {
@@ -27,6 +36,9 @@ export class FakeMoonraker {
   }
   files: { path: string; modified: number; size: number }[] = []
   metadata: Record<string, unknown> = {}
+  jobs: { filename: string; status: string; start_time: number; print_duration: number; filament_used: number }[] = []
+  console: { message: string; time: number; type: string }[] = []
+  temperatures: Record<string, Record<string, number[]>> = {}
   /** Pictures to serve, by URL path. */
   pictures: Record<string, Buffer> = {}
   /** Methods it never answers, so their calls time out. */
@@ -90,7 +102,19 @@ export class FakeMoonraker {
               ),
             })
           case 'printer.objects.subscribe':
-            return reply({ eventtime: 1, status: this.objects })
+            return reply({ eventtime: 1, status: this.#asked(params.objects) })
+          case 'printer.objects.list':
+            return reply({ objects: Object.keys(this.objects) })
+          case 'server.history.list':
+            return reply({
+              jobs: this.jobs
+                .filter((job) => job.start_time > (params.since ?? -1))
+                .slice(0, (params.limit ?? 50) || undefined),
+            })
+          case 'server.gcode_store':
+            return reply({ gcode_store: this.console })
+          case 'server.temperature_store':
+            return reply(this.temperatures)
           case 'server.files.metadata':
             return reply(this.metadata[params.filename] ?? {})
           case 'server.files.list':
@@ -100,6 +124,16 @@ export class FakeMoonraker {
         }
       })
     })
+  }
+
+  /** Only what was asked for, as Klipper answers: null for a named field an object lacks. */
+  #asked(wanted: Record<string, string[] | null>) {
+    return Object.fromEntries(
+      Object.entries(wanted).map(([name, fields]) => {
+        const object = this.objects[name] ?? {}
+        return [name, fields ? Object.fromEntries(fields.map((field) => [field, object[field] ?? null])) : object]
+      }),
+    )
   }
 
   get url(): string {
